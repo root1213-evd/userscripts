@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.4
+// @version      5.7.5
 // @downloadURL  none
 // @description  크랙 AI 삽화 + 만화 콘티. 5.7.4: 주인공 설정과 스튜디오·만화 편집기의 한국어 표시.
 // @match        https://crack.wrtn.ai/*
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.4';
+    const CSP_VERSION = '5.7.5';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -13095,7 +13095,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 <div class="section-title">페소 외형 프리셋</div>
                 <div class="help">현재 모드의 이름·외형·의상·제외할 요소·참고 이미지를 보관해. 다른 방이나 다른 모드에도 불러올 수 있어.</div>
                 <div class="field"><label for="pc-preset-name">프리셋 이름</label>
-                    <input class="input" id="pc-preset-name" placeholder="예: 청 · 평상복"></div>
+                    <input class="input" id="pc-preset-name" placeholder="예: 김크붕ㆍ평상복"></div>
                 <button class="btn" type="button" id="pc-preset-save">현재 외형 저장</button>
                 <div class="field"><label for="pc-preset-list">저장한 외형</label>
                     <select class="select" id="pc-preset-list"></select></div>
