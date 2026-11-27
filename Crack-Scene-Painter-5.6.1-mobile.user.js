@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.6
+// @version      5.7.7
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.6: 모델 영문·한글 병기, 설정 탭 가로 위치 유지.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.7: 설정 화면 열기 및 저장 통계 표시 속도 개선.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.6';
+    const CSP_VERSION = '5.7.7';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -118,6 +118,7 @@
     let cspMessageFullScanPending = false;
     let cspPendingMessageScopes = new Set();
     let secretSettingsCache = null;
+    let globalSettingsReadCache = null;
     let danbooruParsedTagbookCache = null;
     // 5.2.8: 파싱해 둔 태그북은 세대 번호로 관리한다. 다운로드·삭제(다른 탭 포함)로 세대가 바뀌면 다시 읽는다.
     let danbooruTagbookGen = 0;
@@ -1345,31 +1346,6 @@
 
     function getStringSizeKb(text) {
         return Math.round(new Blob([String(text || '')]).size / 1024);
-    }
-
-    function getLocalStorageRows(filter = '') {
-        return Object.keys(localStorage)
-            .filter(key => !filter || key.includes(filter))
-            .map(key => {
-                const value = localStorage.getItem(key) || '';
-                return {
-                    key,
-                    kb: getStringSizeKb(key + value),
-                    compressed: String(value).startsWith(COMPRESSED_JSON_PREFIX)
-                };
-            })
-            .sort((a, b) => b.kb - a.kb);
-    }
-
-    function getCspStorageReport() {
-        const allRows = getLocalStorageRows('');
-        const cspRows = allRows.filter(row => row.key.includes(CSP_PREFIX));
-        return {
-            totalKB: allRows.reduce((sum, row) => sum + row.kb, 0),
-            cspKB: cspRows.reduce((sum, row) => sum + row.kb, 0),
-            cspKeyCount: cspRows.length,
-            topCspRows: cspRows.slice(0, 8)
-        };
     }
 
     function migrateLocalJsonStorageToCompressed() {
@@ -2778,9 +2754,23 @@ director.lightingIntent:
     }
 
     function getGlobalSettings() {
-        const saved = getLocalJsonStorage(GLOBAL_SETTINGS_KEY, {});
-        const legacyRoom = getLocalJsonStorage(getRoomSettingsKey(), {});
-        return normalizeGlobalSettings({ ...saved, ...getSecretSettings() }, { legacyRoom });
+        const roomKey = getRoomSettingsKey();
+        const raw = localStorage.getItem(GLOBAL_SETTINGS_KEY);
+        const roomRaw = localStorage.getItem(roomKey);
+        const secrets = getSecretSettings();
+        const cache = globalSettingsReadCache;
+        if (cache && cache.raw === raw && cache.roomKey === roomKey && cache.roomRaw === roomRaw &&
+            cache.secrets === secretSettingsCache) {
+            // Editors may mutate nested profiles. Give each caller its own copy.
+            return JSON.parse(cache.json);
+        }
+        const saved = decodeLocalJsonValue(raw, {}, GLOBAL_SETTINGS_KEY);
+        const legacyRoom = decodeLocalJsonValue(roomRaw, {}, roomKey);
+        const settings = normalizeGlobalSettings({ ...saved, ...secrets }, { legacyRoom });
+        globalSettingsReadCache = cspUndecodableLocalJsonKeys.has(GLOBAL_SETTINGS_KEY) || cspUndecodableLocalJsonKeys.has(roomKey)
+            ? null
+            : { raw, roomKey, roomRaw, secrets: secretSettingsCache, json: JSON.stringify(settings) };
+        return settings;
     }
 
     function saveGlobalSettings(settings) {
@@ -11031,7 +11021,7 @@ ${JSON.stringify(safePlan, null, 2)}
 
     function closeV35(){cspV35Root?.__v35ViewportCleanup?.();cspV35Root?.querySelector('.v35-menu')?.__v35Cleanup?.();stopV35ThemeSync();try{cspV35CanvasObserver?.disconnect()}catch(_){}cspV35CanvasObserver=null;cspV35RefineDialog?.close?.(null);cspV35RefineDialog=null;try{cspV35Root?.__v35ThumbObserver?.disconnect()}catch(_){}releaseGalleryThumbUrls();cspV35ImageSrcCache.clear();cspV35Root?.remove();cspV35Root=null;cspV35Viewer=null;document.documentElement.style.overflow=''}
     function exitV35Studio(){cspV35Session?.batchController?.abort();closeV35();cspV35Session=null}
-    function mountV35(kind=''){ensureV35Styles();closeV35();const root=document.createElement('div');root.id='csp-v35-root';root.className=v35ThemeClass();const app=document.createElement('div');app.className=`v35-app ${kind}`.trim();root.appendChild(app);document.body.appendChild(root);document.documentElement.style.overflow='hidden';cspV35Root=root;bindV35Viewport(root);applyV35Theme(root);startV35ThemeSync();root.addEventListener('mousedown',e=>{if(e.target===root)closeV35()});return{root,app}}
+    function mountV35(kind=''){ensureV35Styles();closeV35();const root=document.createElement('div');root.id='csp-v35-root';root.className=v35ThemeClass();const app=document.createElement('div');app.className=`v35-app ${kind}`.trim();root.appendChild(app);document.body.appendChild(root);document.documentElement.style.overflow='hidden';cspV35Root=root;bindV35Viewport(root);startV35ThemeSync();root.addEventListener('mousedown',e=>{if(e.target===root)closeV35()});return{root,app}}
 
     // ── 할당량 · 예산 표시용 헬퍼 (표시 전용, 생성 로직과 무관) ──
     function v35EstimateTokens(text){
@@ -11794,8 +11784,8 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         }
     }
 
-    function v35PromptPresetBoxHtml() {
-        const presets = getV35PromptPresets(), ui = cspPromptPresetUi;
+    function v35PromptPresetBoxHtml(presets = getV35PromptPresets()) {
+        const ui = cspPromptPresetUi;
         if (ui.id && !presets.some(p => p.id === ui.id)) Object.assign(ui, { id: '', mode: '' });
         const selected = presets.find(p => p.id === ui.id) || null, draft = ui.draft || {};
         let panel = '';
@@ -11814,13 +11804,13 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     }
 
     // h: 설정 > 생성 페이지. 고정 프롬프트 칸(#a-pos/#a-neg)의 change 이벤트가 기존 저장 경로를 그대로 탄다.
-    function bindV35PromptPresetBox(h) {
+    function bindV35PromptPresetBox(h, initialPresets) {
         const box = h.querySelector('#d-pp'), pos = h.querySelector('#a-pos'), neg = h.querySelector('#a-neg');
         if (!box || !pos || !neg) return;
         const ui = cspPromptPresetUi;
         ui.mode = '';
         ui.undo = null;
-        const paint = () => { box.innerHTML = v35PromptPresetBoxHtml(); bind(); };
+        const paint = presets => { box.innerHTML = v35PromptPresetBoxHtml(presets); bind(); };
         const commitFields = (positive, negative) => {
             pos.value = positive;
             neg.value = negative;
@@ -11936,7 +11926,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             ui.undo = null;
             box.querySelector('[data-pp="undo"]')?.remove();
         }));
-        paint();
+        paint(initialPresets);
     }
 
     function v35PromptRequest(){const s=cspV35Session,ps=s.promptState,chars=(ps.charPrompts||[]).map(c=>({...c,prompt:dedupePromptString(c.prompt||''),uc:dedupePromptString(c.uc||'')})),charPrompt=dedupePromptString(buildCommaPrompt(chars.map(c=>stripSubjectCountTags(c.prompt||'')))),charUc=dedupePromptString(buildCommaPrompt(chars.map(c=>c.uc||'')));let basePrompt=dedupePromptString(ps.basePrompt||''),baseNegative=dedupePromptString(ps.baseNegative||'');let finalPrompt=s.promptDirty?dedupePromptString(ps.finalPrompt||''):dedupePromptString(buildCommaPrompt([basePrompt,charPrompt]));let finalNegative=s.negativeDirty?dedupePromptString(ps.finalNegative||''):dedupePromptString(buildCommaPrompt([baseNegative,charUc]));if(s.promptDirty)basePrompt=removePromptTokens(finalPrompt,charPrompt)||finalPrompt;if(s.negativeDirty)baseNegative=removePromptTokens(finalNegative,charUc)||finalNegative;return{basePrompt,baseNegative,finalPrompt,finalNegative,charPrompts:chars}}
@@ -13340,7 +13330,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 #csp-v35-root .fold-d{margin-bottom:var(--s3)}
 #csp-v35-root .fold-d[open] .fold{border-bottom-left-radius:0;border-bottom-right-radius:0}
 #csp-v35-root .stat{background:var(--sf2);border-radius:var(--r2);padding:var(--s4)}
-#csp-v35-root .stat span{display:block;font-size:12px;line-height:16px;color:var(--tx3)}
+#csp-v35-root .stat > span{display:block;font-size:12px;line-height:16px;color:var(--tx3)}
 #csp-v35-root .stat b{display:block;font-size:20px;line-height:26px;font-weight:600;margin-top:2px}
 #csp-v35-root .stat b em{font-style:normal;font-size:13px;font-weight:400;color:var(--tx3);margin-left:2px}
 #csp-v35-root .folder-foot{display:flex;align-items:center;gap:var(--s2)}
@@ -13745,18 +13735,53 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 
         syncSizeChips();
         syncSummaries();
-        cspComicAttachDefaults(h);
-        bindV35PromptPresetBox(h);
+        cspComicAttachDefaults(h, g);
+        bindV35PromptPresetBox(h, g.promptPresets);
+    }
+
+    async function fillV35StorageStats(h, roomId) {
+        const size = h.querySelector('#st-size');
+        const current = () => size.isConnected && roomId === getRoomId();
+        // Let the browser paint the controls before decoding history or measuring storage.
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        if (!current()) return;
+        try {
+            const stats = getRoomGalleryStats();
+            h.querySelector('#st-images').textContent = stats.imageCount;
+            h.querySelector('#st-scenes').textContent = stats.sceneCount;
+            h.querySelector('#st-delete-info').textContent = `이 방에서 만든 ${stats.imageCount}장이 사라져. 복구할 수 없어.`;
+            const keys = [];
+            for (let index = 0; index < localStorage.length; index++) {
+                const key = localStorage.key(index);
+                if (key?.includes(CSP_PREFIX)) keys.push(key);
+            }
+            let total = 0;
+            let started = performance.now();
+            for (const key of keys) {
+                const value = localStorage.getItem(key);
+                if (value !== null) total += getStringSizeKb(key + value);
+                if (performance.now() - started >= 6) {
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    if (!current()) return;
+                    started = performance.now();
+                }
+            }
+            size.textContent = total;
+        } catch (err) {
+            if (current()) size.textContent = '확인 불가';
+            console.warn('[Crack Scene Painter] storage statistics unavailable:', err);
+        }
     }
 
     function renderV35Storage(h){
-        const st=getRoomGalleryStats(),rep=getCspStorageReport(),g=getGlobalSettings(),folderSupported=supportsImageFolder();h.innerHTML=`<h2 class="page-title">💾 저장</h2><div class="page-desc">갤러리 기록, 이미지 폴더, 브라우저 저장소를 관리해.</div>
+        const roomId = getRoomId();
+        const g=getGlobalSettings(),folderSupported=supportsImageFolder();h.innerHTML=`<h2 class="page-title">💾 저장</h2><div class="page-desc">갤러리 기록, 이미지 폴더, 브라우저 저장소를 관리해.</div>
 <div class="section" style="padding-top:0">
 <div class="section-title">🖼 이미지 기록<span class="grow"></span><button class="btn" id="st-gallery">갤러리 열기</button></div>
 <div class="grid3">
-<div class="stat"><span>이미지</span><b>${st.imageCount}<em>장</em></b></div>
-<div class="stat"><span>장면</span><b>${st.sceneCount}<em>개</em></b></div>
-<div class="stat"><span>설정 저장 용량</span><b>${rep.cspKB}<em>KB</em></b></div>
+<div class="stat"><span>이미지</span><b><span id="st-images">…</span><em>장</em></b></div>
+<div class="stat"><span>장면</span><b><span id="st-scenes">…</span><em>개</em></b></div>
+<div class="stat"><span>설정 저장 용량</span><b><span id="st-size">…</span><em>KB</em></b></div>
 </div>
 <div class="help">이미지 파일은 브라우저 저장소에 따로 저장돼. 위 용량은 설정과 기록 텍스트만 센 값이야.</div>
 </div>
@@ -13777,9 +13802,10 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
 <div class="section">
 <div class="danger-zone">
 <div class="section-title" style="color:var(--danger)">⚠ 되돌릴 수 없는 작업</div>
-<div class="mlist"><div class="mrow"><div><b>현재 방 이미지 기록 삭제</b><span class="help">이 방에서 만든 ${st.imageCount}장이 사라져. 복구할 수 없어.</span></div><button class="btn tiny danger" id="st-clear">삭제</button></div></div>
+<div class="mlist"><div class="mrow"><div><b>현재 방 이미지 기록 삭제</b><span class="help" id="st-delete-info">이 방에서 만든 이미지 기록이 사라져. 복구할 수 없어.</span></div><button class="btn tiny danger" id="st-clear">삭제</button></div></div>
 </div>
 </div>`;
+        fillV35StorageStats(h, roomId);
         h.querySelector('#st-gallery').onclick=openV35Gallery;
         if (folderSupported) {
             h.querySelector('#st-folder-on').onchange=e=>{v35SaveGlobal({folderSaveEnabled:e.target.value==='1'})};
@@ -13790,7 +13816,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         h.querySelector('#st-compress').onclick=()=>{const n=migrateLocalJsonStorageToCompressed();v35Toast(n?`기존 기록 ${n}개 압축 완료`:'이미 압축되어 있어.','success');renderV35Storage(h)};
         h.querySelector('#st-orphan').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='정리 중…';try{const r=await garbageCollectStoredImages();v35Toast(r.removed?`연결이 끊긴 이미지 ${r.removed}개 정리`:`연결이 끊긴 이미지 없음 · ${r.kept}개 정상`,'success')}catch(err){v35Toast('정리 실패: '+(err?.message||err),'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#st-migrate').onclick=async()=>{try{await migrateSceneImagesToIndexedDb();v35Toast('이미지 저장소 마이그레이션 완료','success')}catch(err){v35Toast('마이그레이션 실패: '+(err?.message||err),'error',0)}};
-        h.querySelector('#st-clear').onclick=async()=>{if(confirm(`현재 방 이미지 기록 ${st.imageCount}장을 삭제할까요? 되돌릴 수 없어.`)){await clearRoomSceneRecords();v35Toast('현재 방 이미지 기록 삭제 완료','success');renderV35Storage(h)}}
+        h.querySelector('#st-clear').onclick=async()=>{if(getRoomId()!==roomId)return v35Toast('방이 바뀌었어. 설정을 다시 열어줘.','error');if(confirm(`현재 방 이미지 기록 ${getRoomGalleryStats().imageCount}장을 삭제할까요? 되돌릴 수 없어.`)){await clearRoomSceneRecords();v35Toast('현재 방 이미지 기록 삭제 완료','success');renderV35Storage(h)}}
     }
 
     function renderV35Advanced(h){
@@ -13800,7 +13826,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         h.querySelector('#a-tag-download').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='다운로드 중…';try{const c=await downloadDanbooruTagbookFromUrls({csvUrl:g.danbooruTagbookCsvUrl,taxonomyUrl:g.danbooruTagbookTaxonomyUrl,repoUrl:g.danbooruTagbookRepoUrl});danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();v35Toast(`태그북 저장 완료 · 태그 ${c.tagCount||0}개`,'success');await refresh()}catch(err){v35Toast('태그북 다운로드 실패: '+(err?.message||err),'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#a-tag-clear').onclick=async()=>{if(!confirm('로컬 Danbooru Tagbook 캐시를 삭제할까요?'))return;await deleteDanbooruTagbookCache();danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();await refresh()};
         const run=async()=>{const q=h.querySelector('#a-tag-q').value.trim(),out=h.querySelector('#a-tag-result');if(!q){out.textContent='검색어를 입력해.';return}out.textContent='검색 중…';try{const r=await searchDanbooruTagbook(q,20),rows=r.rows||[];out.innerHTML=rows.length?rows.map((x,i)=>`<div class="tag-result"><code>${escapeHtml(x.tag||x.name||'')}</code><span>${escapeHtml(x.ko||x.translation||x.wiki||'')}</span><button class="btn tiny" data-atag="${i}">복사</button></div>`).join(''):'결과 없음';out.querySelectorAll('[data-atag]').forEach(b=>b.onclick=async()=>{const x=rows[Number(b.dataset.atag)],tag=String(x?.tag||x?.name||'');await copyTextToClipboard(tag);v35Toast(`태그 복사: ${tag}`,'success')})}catch(err){out.textContent='검색 실패 · '+(err?.message||err)}};h.querySelector('#a-tag-run').onclick=run;h.querySelector('#a-tag-q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run()}};
-        cspComicAttachAdvanced(h);
+        cspComicAttachAdvanced(h, g);
         h.querySelector('#a-usage-reset').onclick=()=>{if(!confirm('Gemini 사용량 통계를 초기화할까요?'))return;resetGeminiUsage();renderV35Advanced(h)}
     }
 
@@ -14463,8 +14489,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
 
     return {pcHtml,mobileHtml,canGenerate,textLength,textLimit,sel,css:"/* [공통] */\n.cs{font:13px/20px var(--font);color:var(--tx);-webkit-font-smoothing:antialiased;text-align:left}\n.cs *,.cs *::before,.cs *::after{box-sizing:border-box}\n.cs button,.cs input,.cs select,.cs textarea{font:inherit;color:inherit;margin:0}\n.cs button{cursor:pointer}\n.cs button:disabled{opacity:.45;cursor:default}\n.cs fieldset{border:0;margin:0;padding:0;min-width:0}\n.cs p{margin:0}\n.cs .grow{flex:1}\n.cs :focus-visible{outline:2px solid var(--ac);outline-offset:1px}\n.cs .btn{height:30px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx);display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;font-weight:500}\n.cs .btn:hover:not(:disabled){background:var(--sf3)}\n.cs .btn.ghost{background:transparent;border-color:transparent;color:var(--tx2)}\n.cs .btn.ghost:hover:not(:disabled){background:var(--hover);color:var(--tx)}\n.cs .btn.primary{height:36px;padding:0 16px;background:var(--acs);border-color:transparent;color:#fff;font-weight:600}\n.cs .btn.primary:hover:not(:disabled){background:var(--acs);filter:brightness(1.08)}\n.cs .btn.danger{background:transparent;color:var(--danger);border-color:var(--line)}\n.cs .btn.danger:hover:not(:disabled){background:var(--hover);border-color:var(--danger)}\n.cs .btn.tiny{height:24px;padding:0 8px;font-size:11px}\n.cs .iconbtn{width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:var(--r1);background:transparent;color:var(--tx2);display:grid;place-items:center;font-size:15px;line-height:1}\n.cs .iconbtn:hover:not(:disabled){background:var(--hover);color:var(--tx)}\n.cs .iconbtn.active{background:var(--soft);color:var(--ac)}\n.cs .input,.cs .select,.cs .ta{width:100%;border:1px solid var(--line);border-radius:var(--r2);background:var(--sf2);outline:none;color:var(--tx)}\n.cs .input,.cs .select{height:34px;padding:0 10px}\n.cs .input:focus,.cs .select:focus,.cs .ta:focus{border-color:var(--ac)}\n.cs .input::placeholder,.cs .ta::placeholder{color:var(--tx3)}\n.cs .ta{display:block;padding:8px 10px;line-height:19px;resize:vertical}\n.cs .ta.compact{min-height:64px}\n.cs .ta.line{min-height:48px}\n.cs .ta.default{min-height:104px}\n.cs .ta.mono{font:11.5px/18px var(--mono)}\n.cs .ta.editor{min-height:200px;font:11px/18px var(--mono)}\n.cs .field{display:flex;flex-direction:column;gap:4px;min-width:0}\n.cs .field>label{font-size:12px;line-height:16px;color:var(--tx2);font-weight:600}\n.cs .field>label .opt{font-weight:400;color:var(--tx3);margin-left:4px}\n.cs .help{font-size:11px;line-height:16px;color:var(--tx3)}\n.cs .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}\n.cs .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}\n.cs .grid3 .select{padding:0 6px 0 8px;font-size:12.5px}\n.cs .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}\n.cs .badge{display:inline-flex;align-items:center;height:20px;padding:0 6px;font-size:10px;font-weight:700;border:1px solid var(--line);border-radius:6px;color:var(--tx3);white-space:nowrap;flex:0 0 auto}\n.cs .badge.accent{background:var(--soft);border-color:transparent;color:var(--ac)}\n.cs .badge.ok{color:var(--ok)}\n.cs .badge.warnb{color:var(--warn);border-color:var(--warn)}\n.cs .blk-title{display:flex;align-items:center;gap:6px;font-size:13px;line-height:20px;font-weight:600}\n.cs .lead{color:var(--tx3);font-size:11.5px;line-height:17px}\n.cs .notebox{padding:9px 11px;border:1px solid var(--line);border-radius:var(--r2);background:var(--sf2);color:var(--tx2);font-size:12px;line-height:18px}\n.cs .notebox.warn{border-color:var(--warn);color:var(--warn);background:transparent}\n.cs .notebox.accent{border-color:transparent;background:var(--soft);color:var(--ac)}\n.cs .linkbtn{border:0;background:none;padding:0;color:inherit;font-weight:700;text-decoration:underline;text-underline-offset:2px}\n\n/* 접기(details) — 삽화 스튜디오 slotline 모양 */\n.cs .fold>summary{list-style:none}\n.cs .fold>summary::-webkit-details-marker{display:none}\n.cs .slotline{min-height:32px;display:flex;align-items:center;gap:6px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r2);background:var(--sf2);font-size:12px;color:var(--tx2);cursor:pointer;user-select:none;min-width:0}\n.cs .slotline b{color:var(--tx);font-weight:600;white-space:nowrap}\n.cs .slotline:hover{background:var(--sf3);color:var(--tx)}\n.cs .slotline.is-static{cursor:default;background:transparent;border-style:dashed;color:var(--tx3)}\n.cs .slotline.is-static:hover{background:transparent;color:var(--tx3)}\n.cs .fold[open]>.slotline{border-radius:var(--r2) var(--r2) 0 0;background:var(--sf3);color:var(--tx)}\n.cs .foldbody{border:1px solid var(--line);border-top:0;border-radius:0 0 var(--r2) var(--r2);padding:12px;display:flex;flex-direction:column;gap:12px}\n.cs .optsum{font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}\n.cs .chev{width:7px;height:7px;flex:0 0 7px;margin:0 3px 3px 4px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);opacity:.7}\n.cs .fold[open]>.slotline .chev{transform:rotate(225deg);margin:3px 3px 0 4px}\n\n/* 캔버스 · 콘티 페이지 */\n.cs .canvas-wrap{position:relative;min-height:0}\n.cs .canvas-stage{position:absolute;inset:14px;container-type:size;display:flex;align-items:center;justify-content:center}\n.cs .canvas-wrap.has-seg .canvas-stage{top:52px}\n.cs .canvas{position:relative;display:flex}\n.cs .result-img{display:block;width:auto;height:auto;max-width:100cqw;max-height:100cqh;border:1px solid var(--line);border-radius:var(--r3);background:#fff}\n.cs .canvas-tools{position:absolute;right:8px;top:8px;display:flex;gap:4px;opacity:.85}\n.cs .canvas:hover .canvas-tools{opacity:1}\n.cs .glass{background:rgba(12,14,20,.62)!important;border:1px solid rgba(255,255,255,.14)!important;color:#e9ebf1!important;backdrop-filter:blur(6px)}\n.cs .viewseg{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:3;display:flex;gap:2px;padding:2px;border:1px solid var(--line);border-radius:10px;background:var(--sf)}\n.cs .viewseg button{height:28px;min-width:60px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--tx3);font-size:12px}\n.cs .viewseg button.on{background:var(--sf3);color:var(--tx);font-weight:600}\n.cs .board{--gap:8px;width:min(100cqw,calc(100cqh * var(--iw) / var(--ih)));aspect-ratio:var(--iw) / var(--ih);display:grid;gap:var(--gap);padding:var(--gap);background:var(--page);border:1px solid var(--line);border-radius:var(--r3)}\n.cs .board.single{grid-template:minmax(0,1fr) / minmax(0,1fr)}\n.cs .board.vertical2{grid-template-rows:repeat(2,minmax(0,1fr))}\n.cs .board.vertical3{grid-template-rows:repeat(3,minmax(0,1fr))}\n.cs .board.vertical4{grid-template-rows:repeat(4,minmax(0,1fr))}\n.cs .board.grid4{grid-template:repeat(2,minmax(0,1fr)) / repeat(2,minmax(0,1fr))}\n.cs .board.topwide_bottom2{grid-template:minmax(0,1.15fr) minmax(0,1fr) / repeat(2,minmax(0,1fr))}\n.cs .board.topwide_bottom2>.cell:first-child{grid-column:1 / -1}\n.cs .cell{direction:ltr;position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;padding:10px;border:1.5px solid var(--line);border-radius:6px;background:var(--cell);color:var(--tx);text-align:left;overflow:hidden;transition:border-color .15s,box-shadow .15s}\n.cs button.cell:hover{border-color:var(--tx3)}\n.cs .cell.on{border-color:var(--ac);box-shadow:0 0 0 3px var(--soft)}\n.cs .cell-head{display:flex;align-items:center;gap:6px}\n.cs .cell-no{width:20px;height:20px;flex:0 0 20px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11px;font-weight:700}\n.cs .cell.on .cell-no{background:var(--acs);color:#fff}\n.cs .cell-shot{min-width:0;font-size:10.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs .cell-focus{font-size:11px;line-height:16px;color:var(--tx3);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}\n.cs .cell-lock{margin-left:auto;font-size:11px}\n.cs .cell-beat{font-size:12px;line-height:17px;color:var(--tx2);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}\n.cs .cell-texts{margin-top:auto;display:flex;flex-wrap:wrap;gap:5px;min-width:0}\n.cs .bub{max-width:100%;padding:3px 9px;font-size:11px;line-height:15px;border:1.5px solid var(--tx2);border-radius:12px;background:var(--sf);color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs .bub.thought{border-style:dashed;border-radius:14px}\n.cs .bub.narration{border-radius:3px;border-color:var(--line);background:var(--sf3)}\n.cs .bub.sfx{border:0;background:transparent;padding:0 2px;font-weight:800;font-style:italic;color:var(--ac)}\n.cs .bub-none{font-size:10.5px;color:var(--tx3)}\n.cs .board.ghost .cell{border-style:dashed;background:transparent}\n.cs .board.ghost .cell-no{background:var(--sf3);color:var(--tx3)}\n.cs .ghost-note{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(86%,270px);padding:14px 16px;border:1px solid var(--line);border-radius:var(--r3);background:var(--sf);box-shadow:0 8px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:4px;text-align:center}\n.cs .ghost-note b{font-size:14px;font-weight:600}\n.cs .ghost-note span{font-size:12px;line-height:18px;color:var(--tx2)}\n.cs .ghost-note small{font-size:11px;color:var(--tx3)}\n.cs .loading{position:absolute;inset:0;z-index:5;background:rgba(8,9,13,.62);backdrop-filter:blur(3px);display:grid;place-items:center}\n.cs .loading-card{width:min(320px,82%);padding:18px 20px;text-align:center;background:rgba(15,17,24,.92);border:1px solid rgba(255,255,255,.1);border-radius:var(--r3);color:#e9ebf1;display:flex;flex-direction:column;align-items:center;gap:4px}\n.cs .loading-card small{font-size:11px;color:rgba(233,235,241,.6)}\n.cs .spinner{width:18px;height:18px;margin-bottom:6px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:ccspin .75s linear infinite}\n@keyframes ccspin{to{transform:rotate(360deg)}}\n.cs .canvas-error{position:absolute;left:16px;right:16px;bottom:16px;z-index:6;padding:11px 12px;border:1px solid var(--danger);border-radius:var(--r3);background:var(--sf);color:var(--danger);font-size:12px;line-height:18px}\n\n/* 콘티 탭 */\n.cs .planhead h3{margin:0;font-size:15px;line-height:21px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.cs .ph-row{display:flex;align-items:center;gap:8px}\n.cs .gauge{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--tx3)}\n.cs .gtrack{flex:1;height:5px;border-radius:99px;background:var(--line);overflow:hidden}\n.cs .gtrack i{display:block;height:100%;border-radius:inherit;background:var(--ac)}\n.cs .gauge.near .gtrack i{background:var(--warn)}\n.cs .gauge.over .gtrack i{background:var(--danger)}\n.cs .gauge b{color:var(--tx2);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}\n.cs .gauge.over b{color:var(--danger)}\n.cs .contlist{margin:0;padding-left:18px;color:var(--tx2);font-size:12px;line-height:19px}\n.cs .steps{margin:0;padding:0;list-style:none;counter-reset:st;display:flex;flex-direction:column;gap:12px}\n.cs .steps li{counter-increment:st;display:grid;grid-template-columns:22px 1fr;column-gap:10px}\n.cs .steps li::before{content:counter(st);grid-row:span 2;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11px;font-weight:700}\n.cs .steps b{font-size:12.5px;font-weight:600}\n.cs .steps span{font-size:11.5px;line-height:17px;color:var(--tx3)}\n.cs .pcard{border:1px solid var(--line);border-radius:var(--r3);background:var(--sf);padding:12px;display:flex;flex-direction:column;gap:9px;scroll-margin-top:12px;transition:border-color .15s,box-shadow .15s}\n.cs .pcard.on{border-color:var(--ac);box-shadow:0 0 0 3px var(--soft)}\n.cs .pcard.locked{background:var(--sf2)}\n.cs .pc-head{display:flex;align-items:center;gap:6px}\n.cs .pno{width:22px;height:22px;flex:0 0 22px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11.5px;font-weight:700}\n.cs .pcard.on .pno{background:var(--acs);color:#fff}\n.cs .locktog{position:relative;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:var(--r1);display:inline-flex;align-items:center;font-size:11px;color:var(--tx2);cursor:pointer;user-select:none;white-space:nowrap}\n.cs .locktog input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}\n.cs .locktog:hover{background:var(--hover)}\n.cs .locktog.on{background:var(--soft);border-color:transparent;color:var(--ac);font-weight:600}\n.cs .locktog:has(input:focus-visible){outline:2px solid var(--ac);outline-offset:1px}\n.cs fieldset:disabled .locktog{opacity:.45;cursor:default}\n.cs fieldset:disabled .ta,.cs fieldset:disabled .input,.cs fieldset:disabled .select{opacity:.6}\n.cs .beat{font-size:13px;line-height:19px;font-weight:500;color:var(--tx)}\n.cs .focus{font-size:11.5px;line-height:17px;color:var(--tx3)}\n.cs .tlines{display:flex;flex-direction:column;gap:9px}\n.cs .tline{display:flex;flex-direction:column;gap:4px}\n.cs .tl-head{display:flex;align-items:center;gap:6px;font-size:11.5px}\n.cs .kind{height:18px;padding:0 6px;border-radius:5px;display:inline-flex;align-items:center;font-size:10px;font-weight:700;background:var(--sf3);color:var(--tx2)}\n.cs .kind.speech{background:var(--soft);color:var(--ac)}\n.cs .kind.thought{background:transparent;border:1px dashed var(--tx3)}\n.cs .kind.sfx{color:var(--warn)}\n.cs .who{font-weight:600;color:var(--tx)}\n.cs .src{padding-left:8px;border-left:2px solid var(--line);font-size:11px;line-height:16px;color:var(--tx3)}\n.cs .castblk{padding:10px;border-radius:var(--r2);background:var(--sf2);display:flex;flex-direction:column;gap:10px}\n.cs .pcard.locked .castblk{background:var(--sf3)}\n.cs .cb-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.cs .cb-head b{font-size:12.5px;font-weight:600}\n.cs .avatar{width:22px;height:22px;flex:0 0 22px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11px;font-weight:700}\n.cs .quote{margin:0;padding:8px 10px;border-left:2px solid var(--ac);border-radius:0 9px 9px 0;background:var(--soft);color:var(--tx);font-size:12px;line-height:18px}\n.cs .empty-mini{display:flex;flex-direction:column;gap:4px;padding:18px 12px;text-align:center;border:1px dashed var(--line);border-radius:var(--r2)}\n.cs .empty-mini b{font-size:12.5px;font-weight:600}\n.cs .empty-mini span{font-size:11.5px;color:var(--tx3)}\n\n/* 생성 탭 칩 (설정창 chips) */\n.cs .chips{display:flex;gap:6px;flex-wrap:wrap}\n.cs .chip{min-height:32px;padding:5px 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx2);font-size:12px;display:inline-flex;align-items:center;gap:6px}\n.cs .chip small{font-size:10.5px;color:var(--tx3)}\n.cs .chip:hover:not(:disabled){background:var(--sf3);color:var(--tx)}\n.cs .chip.on{background:var(--soft);border-color:var(--ac);color:var(--ac);font-weight:600}\n.cs .chip.on small{color:var(--ac)}\n\n/* 할당량 — 안쪽 cq-* 클래스는 cspComicPaintQuota가 찾으므로 이름 유지 */\n.cs .comic-quota{height:30px;display:flex;align-items:center;gap:7px;padding:0 8px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx3);min-width:0;flex:0 0 auto}\n.cs .comic-quota:hover:not(:disabled){background:var(--sf3);color:var(--tx2)}\n.cs .cq-label,.cs .cq-anlas{font-size:10px;white-space:nowrap}\n.cs .cq-track{width:82px;height:6px;flex:0 0 auto;border-radius:999px;background:var(--line);overflow:hidden}\n.cs .cq-fill{display:block;height:100%;width:0;border-radius:inherit;background:var(--ac);transition:width .22s ease}\n.cs .comic-quota.is-low .cq-fill{background:var(--warn)}\n.cs .comic-quota.is-empty .cq-fill{background:var(--danger)}\n.cs .cq-pct{min-width:32px;text-align:right;font-size:10px;line-height:14px;color:var(--tx2);font-variant-numeric:tabular-nums}\n.cs .comic-quota:disabled{opacity:.7}\n@media (prefers-reduced-motion:reduce){.cs *{transition:none!important}.cs .spinner{animation-duration:2.2s}}\n\n/* [PC 전용] 삽화 스튜디오 틀: 위 바 · 레일 · (도구 패널) · 캔버스 · 인스펙터 · 아래 바 */\n.cs-pc{position:absolute;inset:0}\n.cs-pc .veil{position:absolute;inset:0;display:grid;place-items:center;padding:24px;background:var(--scrim)}\n.cs-pc .v35-app{width:min(100%,1480px);height:min(100%,860px);min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);border:1px solid var(--line);border-radius:var(--r4);box-shadow:var(--shadow)}\n.cs-pc .v35-top{height:46px;flex:0 0 46px;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--sf);border-bottom:1px solid var(--line)}\n.cs-pc .v35-brand{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;white-space:nowrap}\n.cs-pc .v35-brand small{font-size:11px;color:var(--tx3);font-weight:400}\n.cs-pc .topsep{width:1px;height:20px;margin:0 6px;background:var(--line)}\n.cs-pc .select.q{width:auto;height:30px;padding:0 6px 0 9px;font-size:12px}\n.cs-pc .close{font-size:20px}\n.cs-pc .studio{flex:1;min-height:0;display:grid;grid-template-columns:44px minmax(0,1fr) 392px}\n.cs-pc .studio.panel{grid-template-columns:44px 320px minmax(0,1fr) 392px}\n.cs-pc .rail{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 0;background:var(--sf);border-right:1px solid var(--line)}\n.cs-pc .studio.panel .rail{border-right:0}\n.cs-pc .rail .iconbtn{width:34px;height:34px;font-size:16px}\n.cs-pc .context-panel{min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px;background:var(--sf);border-right:1px solid var(--line);position:relative}\n.cs-pc .context-panel>fieldset{display:flex;flex-direction:column;gap:12px}\n.cs-pc .panel-head{display:flex;align-items:center;gap:6px;margin-bottom:10px}\n.cs-pc .panel-head h3{margin:0;display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600}\n.cs-pc .context-panel .charblk{padding:10px;border-radius:var(--r2);background:var(--sf2);display:flex;flex-direction:column;gap:10px}\n.cs-pc .context-panel .ta.editor{min-height:260px}\n.cs-pc .context-panel .ta.json{min-height:430px}\n.cs-pc .output{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--sf2)}\n.cs-pc .output .canvas-wrap{flex:1}\n.cs-pc .film{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--sf);border-top:1px solid var(--line);min-width:0}\n.cs-pc .film-label{font-size:11px;color:var(--tx3);flex:0 0 auto}\n.cs-pc .pchips{display:flex;gap:6px;flex:0 0 auto}\n.cs-pc .pchip{height:30px;padding:0 10px 0 5px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx2);display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}\n.cs-pc .pchip b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;background:var(--sf3);color:var(--tx2);font-size:11px}\n.cs-pc .pchip:hover{color:var(--tx)}\n.cs-pc .pchip.on{background:var(--soft);border-color:var(--ac);color:var(--tx)}\n.cs-pc .pchip.on b{background:var(--acs);color:#fff}\n.cs-pc .pchip .pc-t{font-size:10.5px;color:var(--tx3)}\n.cs-pc .film-meta{min-width:0;font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-pc .inspector{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--sf);border-left:1px solid var(--line)}\n.cs-pc .inspector-tabs{height:40px;flex:0 0 40px;display:flex;padding:0 6px;border-bottom:1px solid var(--line)}\n.cs-pc .tab{height:40px;padding:0 10px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--tx3);display:inline-flex;align-items:center;gap:6px}\n.cs-pc .tab:hover:not(:disabled){color:var(--tx2)}\n.cs-pc .tab.active{border-bottom-color:var(--ac);color:var(--tx);font-weight:600}\n.cs-pc .tab .badge{height:18px}\n.cs-pc .tab .dot,.cs-m .v35m-seg .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ac)}\n.cs-pc .inspector-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 14px 18px;position:relative}\n.cs-pc .inspector-body>fieldset{display:flex;flex-direction:column;gap:14px}\n.cs-pc .inspector .blk{display:flex;flex-direction:column;gap:10px;padding-bottom:14px;border-bottom:1px solid var(--line2)}\n.cs-pc .inspector .blk:last-child{border-bottom:0;padding-bottom:0}\n.cs-pc .bottom{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--sf);border-top:1px solid var(--line)}\n.cs-pc .statusline{display:block;min-width:0;max-width:36%;margin-left:4px;font-size:11.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-pc .statusline.warn{color:var(--warn)}\n.cs-pc .statusline.err{color:var(--danger)}\n.cs-pc .statusline.accent{color:var(--ac)}\n.cs-pc .statusline.busy::before{content:\"\";display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:-1px;border:1.5px solid var(--line);border-top-color:var(--ac);border-radius:50%;animation:ccspin .8s linear infinite}\n\n/* [모바일 전용] V35 모바일 틀: 위 바 · 미디어 · 빠른 칩 · 세그 탭 · 스크롤 카드 · 아래 실행 바 */\n.cs-m{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);touch-action:manipulation}\n.cs-m .v35m-top{height:calc(50px + env(safe-area-inset-top,0px));flex:0 0 auto;padding:env(safe-area-inset-top,0px) 6px 0;display:flex;align-items:center;gap:4px;background:var(--sf);border-bottom:1px solid var(--line)}\n.cs-m .v35m-top .iconbtn{width:44px;height:44px;flex:0 0 44px;font-size:17px}\n.cs-m .v35m-titles{min-width:0;display:flex;flex-direction:column;line-height:1.25}\n.cs-m .v35m-title{font-size:14px;font-weight:650;white-space:nowrap}\n.cs-m .v35m-sub{font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-m .v35m-dirty{margin-left:4px;font-size:10.5px;font-weight:600;color:var(--ac);white-space:nowrap}\n.cs-m .v35m-dirty.warn{color:var(--warn)}\n.cs-m .comic-quota{height:36px;gap:6px;padding:0 9px;border-radius:9px}\n.cs-m .cq-label,.cs-m .cq-anlas{display:none}\n.cs-m .cq-track{width:28px;height:5px}\n.cs-m .cq-pct{min-width:0;font-size:11px;font-weight:600;color:var(--tx)}\n.cs-m .v35m-media{flex:0 0 auto;background:var(--sf2);border-bottom:1px solid var(--line2)}\n.cs-m .canvas-wrap{height:var(--media-h,min(34dvh,300px))}\n.cs-m .canvas-stage{inset:10px}\n.cs-m .canvas-wrap.has-seg .canvas-stage{top:48px}\n.cs-m .viewseg{top:9px}\n.cs-m .viewseg button{height:30px}\n.cs-m .canvas-tools{opacity:1}\n.cs-m .canvas-tools .iconbtn{width:38px;height:38px}\n.cs-m .board{--gap:5px;border-radius:9px}\n.cs-m .cell{padding:6px;gap:3px;border-width:1px;border-radius:5px}\n.cs-m .cell-no{width:17px;height:17px;flex-basis:17px;font-size:10px}\n.cs-m .cell-shot{font-size:9.5px}\n.cs-m .cell-beat{font-size:10px;line-height:13px;-webkit-line-clamp:3}\n.cs-m .cell-texts,.cs-m .cell-focus{display:none}\n.cs-m .ghost-note{padding:10px 12px}\n.cs-m .ghost-note b{font-size:13px}\n.cs-m .ghost-note small{display:none}\n.cs-m .loading-card small{display:none}\n.cs-m .v35m-error{margin:0 10px 10px;padding:10px 12px;border:1px solid var(--danger);border-radius:10px;background:var(--sf);color:var(--danger);font-size:12px;line-height:18px}\n.cs-m .v35m-quick{display:flex;align-items:center;gap:6px;padding:7px 10px;overflow-x:auto;scrollbar-width:none;background:var(--sf);border-top:1px solid var(--line2)}\n.cs-m .v35m-quick::-webkit-scrollbar{display:none}\n.cs-m .v35m-chipselect{height:34px;max-width:170px;flex:0 0 auto;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--sf2);color:var(--tx2);font-size:11px;outline:none}\n.cs-m .v35m-chipselect.accent{background:var(--soft);border-color:transparent;color:var(--ac);font-weight:650}\n.cs-m .v35m-tabs{flex:0 0 48px;display:flex;padding:7px 10px 5px;background:var(--bg);border-bottom:1px solid var(--line2)}\n.cs-m .v35m-seg{width:100%;display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:2px;border:1px solid var(--line);border-radius:10px;background:var(--sf2)}\n.cs-m .v35m-seg button{position:relative;height:32px;border:0;border-radius:8px;background:transparent;color:var(--tx3);font-size:11.5px}\n.cs-m .v35m-seg button.active{background:var(--sf3);color:var(--tx);font-weight:650}\n.cs-m .v35m-seg .dot{position:absolute;top:6px;right:6px;width:5px;height:5px}\n.cs-m .v35m-scroll{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:10px;position:relative}\n.cs-m .v35m-scroll>fieldset{display:flex;flex-direction:column;gap:10px}\n.cs-m .blk{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--sf)}\n.cs-m .lead{padding:0 2px}\n.cs-m .btn{min-height:38px}\n.cs-m .btn.tiny{min-height:32px;height:32px;padding:0 10px;font-size:11.5px}\n.cs-m .locktog{height:32px;padding:0 10px}\n.cs-m .input,.cs-m .select{height:44px;font-size:13px}\n.cs-m .grid3 .select{height:44px;font-size:12px;padding:0 4px 0 8px}\n.cs-m .ta{font-size:13px;line-height:20px}\n.cs-m .ta.mono{font:12px/19px var(--mono)}\n.cs-m .ta.editor{min-height:280px}\n.cs-m .grid2.stack{grid-template-columns:1fr}\n.cs-m .slotline{min-height:42px}\n.cs-m .chip{min-height:40px}\n.cs-m .row2 .btn{height:44px}\n.cs-m .v35m-reason{padding:7px 12px;background:var(--sf);border-top:1px solid var(--line2);font-size:11.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-m .v35m-reason.warn{color:var(--warn)}\n.cs-m .v35m-reason.err{color:var(--danger)}\n.cs-m .v35m-reason.accent{color:var(--ac)}\n.cs-m .v35m-action{flex:0 0 auto;display:flex;align-items:center;gap:7px;padding:8px 10px max(10px,env(safe-area-inset-bottom,0px));background:var(--sf);border-top:1px solid var(--line)}\n.cs-m .v35m-action .btn{height:44px;min-width:44px;border-radius:10px}\n.cs-m .v35m-action .btn.primary{flex:1}\n.cs-m .v35m-action .btn.wide{flex:1}\n.cs-m.keyboard-open .v35m-media{display:none}\n\n/* Viewport adaptations and focus/overflow support for the live popup. */\n:host(.v35-dark){--page:#0a0b0f;--cell:#14161b;color-scheme:dark}\n:host(.v35-light){--page:#fff;--cell:#f8f9fb;color-scheme:light}\n.cs .canvas{max-width:100%;max-height:100%}\n.cs .comic-brand-icon{display:block;flex:0 0 18px;width:18px;height:18px;color:var(--tx2)}\n.cs-m .v35m-title{display:flex;align-items:center;gap:5px}\n.cs .board{grid-template-columns:minmax(0,1fr)}\n.cs-pc .film{overflow-x:auto}.cs-pc .pchips{max-width:100%}\n.cs-pc .bottom{height:auto;min-height:52px;flex-basis:auto;flex-wrap:wrap;padding:8px 10px}\n.cs-pc .statusline{flex:1 1 100px;max-width:24%}\n.cs .canvas-error{max-height:35%;overflow:auto;white-space:pre-wrap}\n.cs-m{height:var(--cc-viewport-height,100dvh);inset:var(--cc-viewport-top,0px) 0 auto}\n.cs-m .v35m-error{max-height:100px;overflow:auto;white-space:pre-wrap}\n.cs-m .v35m-top .comic-quota{flex-shrink:0}\n.cs-m .v35m-dirty{max-width:74px;overflow:hidden;text-overflow:ellipsis}\n.cs-m .v35m-reason{max-height:64px;overflow:auto;white-space:normal;flex-shrink:0}\n.cs-m .v35m-action{gap:5px}.cs-m .v35m-action .btn{padding:0 8px;font-size:12px}\n@media(max-width:1200px){.cs-pc .v35-brand small,.cs-pc .cq-label,.cs-pc .cq-anlas{display:none}.cs-pc .studio{grid-template-columns:44px minmax(0,1fr) 360px}.cs-pc .studio.panel{grid-template-columns:44px minmax(0,1fr) 360px;position:relative}.cs-pc .context-panel{position:absolute;left:44px;top:0;bottom:0;width:min(320px,calc(100% - 44px));z-index:8;box-shadow:var(--shadow)}.cs-pc .bottom #cc-defaults{font-size:11px}.cs-pc .film-meta{display:none}}\n@media(max-height:650px){.cs-m .canvas-wrap{--media-h:22dvh}.cs-pc .veil{padding:12px}}\n@media(max-width:360px){.cs-m .cq-track,.cs-m .v35m-dirty{display:none}.cs-m .v35m-top .iconbtn{width:38px;flex-basis:38px}}\n"};
     })();
-    function cspComicInstructionsHtml() {
-        const g=getGlobalSettings();
+    function cspComicInstructionsHtml(g) {
         return `<p class="muted">만화 전용 지침이야. 삽화 지침과 독립적으로 저장되고, 두 지침을 합쳐 분석 API에 한 번 요청해. JSON 출력 계약은 코드가 따로 붙여줘.</p><label>만화 디렉터 지침<textarea id="cc-director" rows="18">${escapeHtml(g.comicDirectorInstruction||CSP_COMIC_DIRECTOR)}</textarea></label><label>노벨AI V5 만화 작성 지침<textarea id="cc-renderer" rows="14">${escapeHtml(g.comicRendererInstruction||CSP_COMIC_RENDERER)}</textarea></label><div class="row"><button id="cc-save-instructions">지침 저장</button><button id="cc-reset-instructions">만화 기본 지침 복원</button></div>`;
     }
     function cspComicSharedThemeCss() {
@@ -15380,15 +15405,15 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         on('cc-save-instructions','click',()=>{saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:root.getElementById('cc-director').value,comicRendererInstruction:root.getElementById('cc-renderer').value});s.notice='만화 전용 지침을 저장했어.';cspComicRender(s);});
         on('cc-reset-instructions','click',()=>{if(!confirm('수정한 만화 지침을 기본값으로 복원할까요?'))return;saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:CSP_COMIC_DIRECTOR,comicRendererInstruction:CSP_COMIC_RENDERER});s.notice='만화 기본 지침을 복원했어.';cspComicRender(s);});
     }
-    function cspComicAttachAdvanced(h) {
-        const block=document.createElement('div');block.className='section';block.innerHTML='<div class="section-title"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화 전용 지침</div>'+cspComicInstructionsHtml();
+    function cspComicAttachAdvanced(h, settings) {
+        const block=document.createElement('div');block.className='section';block.innerHTML='<div class="section-title"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화 전용 지침</div>'+cspComicInstructionsHtml(settings);
         block.querySelectorAll('textarea').forEach(t=>t.className='ta editor');block.querySelectorAll('button').forEach(b=>b.className='btn');
         h.appendChild(block);
         block.querySelector('#cc-save-instructions').onclick=()=>{saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:block.querySelector('#cc-director').value,comicRendererInstruction:block.querySelector('#cc-renderer').value});showToast('만화 지침 저장 완료');};
         block.querySelector('#cc-reset-instructions').onclick=()=>{if(!confirm('만화 지침을 기본값으로 복원할까요?'))return;saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:CSP_COMIC_DIRECTOR,comicRendererInstruction:CSP_COMIC_RENDERER});block.querySelector('#cc-director').value=CSP_COMIC_DIRECTOR;block.querySelector('#cc-renderer').value=CSP_COMIC_RENDERER;};
     }
-    function cspComicAttachDefaults(h) {
-        const o=cspComicDefaults(),section=document.createElement('div');section.className='section';
+    function cspComicAttachDefaults(h, settings) {
+        const o=cspComicOptions(settings.comicDefaults),section=document.createElement('div');section.className='section';
         section.innerHTML=`<div class="section-title"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화 기본 옵션</div><p class="help">말풍선 버튼에서 새 콘티를 열 때 적용해. 만화 지침은 고급에서 따로 수정할 수 있어.</p><div class="grid2"><div class="field"><label>컷 수</label>${cspComicUi.sel('ccd-count',o.panelCount,{auto:'자동',1:'1컷',2:'2컷',3:'3컷',4:'4컷'})}</div><div class="field"><label>배치</label>${cspComicUi.sel('ccd-layout',o.layout,CSP_COMIC_LAYOUT_LABELS)}</div><div class="field"><label for="ccd-language">만화 언어</label>${cspComicUi.sel('ccd-language',o.dialogueLanguage,CSP_COMIC_LANGUAGES)}</div><div class="field"><label>읽는 방향</label>${cspComicUi.sel('ccd-dir',o.readingDirection,{ltr:'왼쪽 → 오른쪽',rtl:'오른쪽 → 왼쪽'})}</div></div>`;
         h.appendChild(section);section.querySelectorAll('select').forEach(x=>{x.className='select';x.onchange=()=>{
             let count=section.querySelector('#ccd-count').value,layout=section.querySelector('#ccd-layout').value;
