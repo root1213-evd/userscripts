@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.1
+// @version      5.7.2
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.1: 한 답변에서 최대 세 장 생성 및 장면별 문단에 표시.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.2: GPT 추론 강도 낮음·보통·높음 및 선택한 강도로 연결 테스트.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.1';
+    const CSP_VERSION = '5.7.2';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -244,9 +244,9 @@
     const OPENAI_DEFAULT_MODEL = 'gpt-6-luna';
     const OPENAI_DEFAULT_REASONING_EFFORT = 'low';
     const OPENAI_REASONING_LABELS = Object.freeze({
-        low: 'Low',
-        medium: 'Medium',
-        max: 'Max'
+        low: '낮음 (low)',
+        medium: '보통 (medium)',
+        high: '높음 (high)'
     });
     const OPENAI_MODELS = Object.freeze({
         'gpt-6-luna': 'GPT-6 Luna',
@@ -262,7 +262,7 @@
 
     function normalizeOpenAiReasoningEffort(effort) {
         const value = String(effort || '').trim().toLowerCase();
-        if (value === 'high' || value === 'xhigh') return 'medium';
+        if (value === 'xhigh' || value === 'max') return 'high';
         return Object.hasOwn(OPENAI_REASONING_LABELS, value) ? value : OPENAI_DEFAULT_REASONING_EFFORT;
     }
 
@@ -13508,7 +13508,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         });
 
         const status=h.querySelector('#s-conn-status');
-        h.querySelector('#s-test-scene').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='장면 분석 API 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const req=getGeminiGenerateContentRequestConfig(draft);if(req.provider==='openai')req.reasoningEffort=OPENAI_DEFAULT_REASONING_EFFORT;const data=await requestGeminiGenerateContent(req,{contents:[{role:'user',parts:[{text:'Reply with exactly: OK'}]}],generationConfig:buildGeminiConnectionTestGenerationConfig(req)});if(!extractTextFromGeminiResponseData(data))throw new Error('응답 본문이 비어 있어요.');const providerName={openai:'OpenAI',deepseek:'DeepSeek',firebase:'Firebase AI Logic','ai-studio':'Google Gemini'}[req.provider];status.textContent=`● 연결 정상 · ${providerName} · ${req.model}`;v35Toast(`${providerName} 연결 정상`,'success')}catch(err){status.textContent='! 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
+        h.querySelector('#s-test-scene').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='장면 분석 API 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const req=getGeminiGenerateContentRequestConfig(draft);const data=await requestGeminiGenerateContent(req,{contents:[{role:'user',parts:[{text:'Reply with exactly: OK'}]}],generationConfig:buildGeminiConnectionTestGenerationConfig(req)});if(!extractTextFromGeminiResponseData(data))throw new Error('응답 본문이 비어 있어요.');const providerName={openai:'OpenAI',deepseek:'DeepSeek',firebase:'Firebase AI Logic','ai-studio':'Google Gemini'}[req.provider];status.textContent=`● 연결 정상 · ${providerName} · ${req.model}`;v35Toast(`${providerName} 연결 정상`,'success')}catch(err){status.textContent='! 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#s-test-nai').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='NovelAI 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const result=await fetchNaiAnlasBalance(draft.naiApiKey||'');status.textContent=`● NAI 정상 · ${Number(result.total||0).toLocaleString()} Anlas`;v35Toast('NovelAI 연결 정상','success')}catch(err){status.textContent='! NAI 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#s-clear-creds').onclick=()=>{if(!confirm('Google / DeepSeek / OpenAI / Firebase / NovelAI 인증정보를 모두 삭제할까요?'))return;const cur=getGlobalSettings();saveGlobalSettings({...cur,googleApiKey:'',deepseekApiKey:'',openaiApiKey:'',firebaseConfigJson:'',firebaseAppCheckDebugToken:'',naiApiKey:''});v35Toast('인증정보를 삭제했어.','success');renderV35Connections(h)}
     }
