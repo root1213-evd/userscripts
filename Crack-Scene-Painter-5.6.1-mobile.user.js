@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.8
+// @version      5.7.9
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.8: 설정, 스튜디오, 만화 편집기 안내 문구를 존댓말로 통일.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.9: 제외 태그 프리셋에 영어 이름과 한국어 설명을 함께 표시.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.8';
+    const CSP_VERSION = '5.7.9';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -2324,7 +2324,7 @@ director.lightingIntent:
 
     function getNaiUcPresetLabel(ucPreset, model = '') {
         const preset = normalizeNaiUcPresetForModel(ucPreset, model || getGlobalSettings().naiModel);
-        return ['강하게 제외', '가볍게 제외', '없음', '인물 중심', '수인 중심'][preset];
+        return ['Heavy (강하게 제외)', 'Light (가볍게 제외)', 'None (없음)', 'Human Focus (인물 중심)', 'Furry Focus (수인 중심)'][preset];
     }
 
     function buildNaiUcPresetOptionsHtml(selectedValue, model = '') {
