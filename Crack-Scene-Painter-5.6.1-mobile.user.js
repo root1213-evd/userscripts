@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.2
+// @version      5.7.3
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.2: GPT 추론 강도 낮음·보통·높음 및 선택한 강도로 연결 테스트.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.3: 주인공 자동 저장, 퀵 슬롯에 주인공 포함, 페소 외형 프리셋.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.2';
+    const CSP_VERSION = '5.7.3';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -1552,7 +1552,7 @@
     function normalizePcModeProfile(profile, fallbackName = 'PC') {
         const defaults = createDefaultPcModeProfile();
         const source = Object.assign({}, defaults, profile || {});
-        const appearanceTags = String(source.appearanceTags || source.tags || '').trim();
+        const appearanceTags = String(profile?.appearanceTags ?? profile?.tags ?? '').trim();
         const outfitTags = String(source.outfitTags || '').trim();
         const normalized = {
             name: getCharacterSlotName(source) || fallbackName || 'PC',
@@ -1578,7 +1578,7 @@
     function getPcModeProfiles(pcCharacter) {
         const legacyProfile = normalizePcModeProfile({
             name: getCharacterSlotName(pcCharacter) || 'PC',
-            appearanceTags: pcCharacter?.appearanceTags || pcCharacter?.tags || '',
+            appearanceTags: pcCharacter?.appearanceTags ?? pcCharacter?.tags ?? '',
             outfitTags: pcCharacter?.outfitTags || '',
             uc: pcCharacter?.uc || '',
             references: normalizeCharacterReferences(pcCharacter || {})
@@ -1596,7 +1596,7 @@
         const defaults = createDefaultPcCharacter();
         const source = Object.assign({}, defaults, pcCharacter || {});
         const mode = normalizePcSlotMode(source.mode);
-        const modeProfiles = getPcModeProfiles(source);
+        const modeProfiles = getPcModeProfiles(pcCharacter || defaults);
         const activeProfile = modeProfiles[mode] || modeProfiles.pov;
         const normalized = {
             enabled: !!source.enabled,
@@ -2411,6 +2411,7 @@ director.lightingIntent:
             pcGeminiAutoGuide: getDefaultPcGeminiAutoGuideV2(),
             naiSettings: getDefaultNaiSettings(),
             characterQuickSlots: [],
+            pcAppearancePresets: [],
             worldPresets: [],
             promptPresets: [],
             danbooruTagbookCsvUrl: DEFAULT_DANBOORU_TAGBOOK_CSV_URL,
@@ -2674,8 +2675,14 @@ director.lightingIntent:
         merged.characterQuickSlots = Array.isArray(merged.characterQuickSlots)
             ? merged.characterQuickSlots.map(slot => ({
                 name: String(slot?.name || '').trim(),
+                ...(slot?.pcCharacter ? { pcCharacter: normalizePcCharacter(slot.pcCharacter) } : {}),
                 characters: Array.isArray(slot?.characters) ? normalizeRoomSettings({ characters: slot.characters }).characters : []
             })).filter(slot => slot.name && slot.characters.length)
+            : [];
+        merged.pcAppearancePresets = Array.isArray(merged.pcAppearancePresets)
+            ? merged.pcAppearancePresets.filter(p => p?.name && p.profile).map(p => ({
+                name: String(p.name).trim(), profile: normalizePcModeProfile(p.profile)
+            }))
             : [];
         // 세계관 & 설정 프리셋(전역). 세계관 기본 설정 + 시각 설정만 보관하고 현재 상태(currentState)는 넣지 않는다.
         merged.worldPresets = Array.isArray(merged.worldPresets)
@@ -5489,7 +5496,7 @@ director.lightingIntent:
     }
 
     async function deleteReferenceFileFromLibrary(filename) {
-        if (!filename) return;
+        if (!filename || collectLiveStoredImageIds().has(filename)) return;
         try {
             const dirHandle = await getReferenceDirectoryHandle(false, {
                 prompt: false,
@@ -12912,7 +12919,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     </div></div>`;
     }
     function v35CollectRefs(container,baseRefs){return Array.from(container.querySelectorAll('[data-vref]')).map((box,i)=>normalizeReferenceSlot({...baseRefs[i],enabled:box.querySelector('[data-ref-enabled]').value==='1',type:box.querySelector('[data-ref-type]').value,assetId:box.querySelector('[data-ref-asset]').value||'',imageName:box.querySelector('[data-ref-name]').value||'',strength:box.querySelector('[data-ref-strength]').value,fidelity:box.querySelector('[data-ref-fidelity]').value}))}
-    function bindV35RefUi(container,slotNameGetter,onChange){const boxes=Array.from(container.querySelectorAll('[data-vref]'));boxes.forEach((box,i)=>{const asset=box.querySelector('[data-ref-asset]'),preview=box.querySelector('[data-ref-preview]');if(asset.value)readReferenceFileAsDataUrl(asset.value).then(data=>{if(data&&preview.isConnected)preview.innerHTML=`<img src="${escapeHtml(data)}" style="width:100%;height:100%;object-fit:contain">`}).catch(()=>{if(preview.isConnected)preview.textContent='불러오기 실패'});box.querySelector('[data-ref-file]')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const old=asset.value,name=slotNameGetter?.()||'character',id=await saveReferenceFileToLibrary(file,`${name}_ref${i+1}`);if(old&&old!==id){try{await deleteReferenceFileFromLibrary(old)}catch(_){}}asset.value=id;box.querySelector('[data-ref-name]').value=file.name||id;box.querySelector('[data-ref-enabled]').value='1';onChange?.();v35Toast(`Reference ${i+1} 저장 완료`,'success')}catch(err){v35Toast('Reference 저장 실패: '+err.message,'error',0)}finally{e.target.value=''}});box.querySelector('[data-ref-remove]')?.addEventListener('click',async()=>{const id=asset.value;if(id){try{await deleteReferenceFileFromLibrary(id)}catch(_){}}asset.value='';box.querySelector('[data-ref-name]').value='';box.querySelector('[data-ref-enabled]').value='0';preview.textContent='No image';onChange?.()})})}
+    function bindV35RefUi(container,slotNameGetter,onChange){const boxes=Array.from(container.querySelectorAll('[data-vref]'));boxes.forEach((box,i)=>{const asset=box.querySelector('[data-ref-asset]'),preview=box.querySelector('[data-ref-preview]');if(asset.value)readReferenceFileAsDataUrl(asset.value).then(data=>{if(data&&preview.isConnected)preview.innerHTML=`<img src="${escapeHtml(data)}" style="width:100%;height:100%;object-fit:contain">`}).catch(()=>{if(preview.isConnected)preview.textContent='불러오기 실패'});box.querySelector('[data-ref-file]')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const old=asset.value,name=slotNameGetter?.()||'character',id=await saveReferenceFileToLibrary(file,`${name}_ref${i+1}`);if(!box.isConnected)return;asset.value=id;box.querySelector('[data-ref-name]').value=file.name||id;box.querySelector('[data-ref-enabled]').value='1';onChange?.();if(old&&old!==id){try{await deleteReferenceFileFromLibrary(old)}catch(_){}}v35Toast(`Reference ${i+1} 저장 완료`,'success')}catch(err){v35Toast('Reference 저장 실패: '+err.message,'error',0)}finally{e.target.value=''}});box.querySelector('[data-ref-remove]')?.addEventListener('click',async()=>{const id=asset.value;asset.value='';box.querySelector('[data-ref-name]').value='';box.querySelector('[data-ref-enabled]').value='0';preview.textContent='No image';onChange?.();if(id){try{await deleteReferenceFileFromLibrary(id)}catch(_){}}})})}
     function renderV35Characters(h){
         const g=getGlobalSettings(),r=getRoomSettings(),chars=r.characters||[],charUseCoords=g.naiSettings?.useCoords===true;
         let idx=Number(h.dataset.idx??0);
@@ -12936,7 +12943,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     <button class="btn" id="s-add-char" style="width:100%;margin-top:8px">＋ 캐릭터 추가</button>
     <div class="qbox">
     <div class="qhead">퀵 슬롯<span class="grow"></span><span class="badge">전역</span></div>
-    <div class="help">지금 저장된 캐릭터 구성 전체를 이름 붙여 보관해. 다른 방에서도 불러올 수 있어.</div>
+    <div class="help">저장 캐릭터와 주인공의 두 모드 프로필을 함께 보관해. 다른 방에서도 불러올 수 있어.</div>
     <select class="select" id="qs-select">${buildQuickSlotOptions(g.characterQuickSlots||[])}</select>
     <input class="input" id="qs-name" placeholder="새 이름으로 저장">
     <div class="qbtns"><button class="btn tiny" id="qs-load">불러오기</button><button class="btn tiny" id="qs-save">현재 구성 저장</button><span class="grow"></span><button class="btn tiny ghost" id="qs-del">삭제</button></div>
@@ -12962,7 +12969,8 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             const name=h.querySelector('#qs-name').value.trim();
             if(!name){v35Toast('퀵 슬롯 이름을 입력해.','error');return}
             const gg=getGlobalSettings(),list=[...(gg.characterQuickSlots||[])];
-            const slot={name,characters:cloneCharacterSlots(getRoomSettings().characters||[]),updatedAt:Date.now()};
+            const room=getRoomSettings();
+            const slot={name,characters:cloneCharacterSlots(room.characters),pcCharacter:normalizePcCharacter(room.pcCharacter)};
             const at=list.findIndex(x=>String(x.name||'').trim()===name);
             if(at>=0)list[at]=slot;else list.push(slot);
             saveGlobalSettings({...gg,characterQuickSlots:list});
@@ -12975,6 +12983,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             if(!slot){v35Toast('불러올 퀵 슬롯이 없어.','error');return}
             const rr=getRoomSettings();
             rr.characters=cloneCharacterSlots(slot.characters);
+            if(slot.pcCharacter) rr.pcCharacter=normalizePcCharacter(slot.pcCharacter);
             saveRoomSettings(rr);
             h.dataset.idx='0';
             renderV35Characters(h);
@@ -13053,15 +13062,117 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             const rr=getRoomSettings();
             if(rr.characters.length<=1){v35Toast('캐릭터 슬롯은 최소 1개 남겨야 해.','error');return}
             if(!confirm('이 캐릭터 슬롯을 삭제할까요?'))return;
-            for(const ref of refs){if(ref.assetId){try{await deleteReferenceFileFromLibrary(ref.assetId)}catch(_){}}}
             rr.characters.splice(idx,1);
             saveRoomSettings(rr);
+            for(const ref of refs){if(ref.assetId){try{await deleteReferenceFileFromLibrary(ref.assetId)}catch(_){}}}
             openV35Settings('characters');
         };
     }
 
 
-    function renderV35PcDetail(d){const r=getRoomSettings(),pc=normalizePcCharacter(r.pcCharacter||{}),mode=normalizePcSlotMode(pc.mode),profileKey=mode==='visible'?'visible':'pov',profile=normalizePcModeProfile(pc.modeProfiles?.[profileKey]||{},'PC'),refs=normalizeCharacterReferences(profile),storedRefCount=refs.filter(x=>!!String(x.assetId||'').trim()).length,refUnsupported=!supportsNaiPreciseReference(getGlobalSettings().naiModel)&&storedRefCount>0;d.innerHTML=`<div class="section" style="padding-top:0"><div class="section-title">Player Character</div><div class="field"><label>Enabled</label><select class="select" id="pc-en"><option value="1" ${pc.enabled?'selected':''}>켜기</option><option value="0" ${!pc.enabled?'selected':''}>끄기</option></select></div><div class="field"><label>Mode</label><select class="select" id="pc-mode"><option value="pov" ${mode==='pov'?'selected':''}>POV</option><option value="visible" ${mode==='visible'?'selected':''}>Visible</option><option value="auto" ${mode==='auto'?'selected':''}>자동</option></select></div><div class="help">Auto는 POV 프로필을 편집해. Visible은 별도 프로필을 사용해.</div><div class="field"><label>이름</label><input class="input" id="pc-name" value="${escapeHtml(profile.name||'PC')}"></div><div class="field"><label>Appearance</label><textarea class="ta default" id="pc-app">${escapeHtml(profile.appearanceTags||'')}</textarea></div><div class="field"><label>Default outfit</label><textarea class="ta compact" id="pc-out">${escapeHtml(profile.outfitTags||'')}</textarea></div><div class="field"><label>UC</label><textarea class="ta compact" id="pc-uc">${escapeHtml(profile.uc||'')}</textarea></div></div><div class="section"><div class="section-title">레퍼런스 · ${profileKey.toUpperCase()} 프로필<span class="grow"></span>${refUnsupported?`<span class="help">레퍼런스 ${storedRefCount}개 저장됨 · V5 미지원</span>`:''}</div>${refs.map(v35RefHtml).join('')}</div>`;const saveProfile=()=>{const rr=getRoomSettings(),cur=normalizePcCharacter(rr.pcCharacter||{}),key=profileKey,old=normalizePcModeProfile(cur.modeProfiles?.[key]||{},'PC'),updated={...old,name:d.querySelector('#pc-name').value.trim()||'PC',appearanceTags:d.querySelector('#pc-app').value.trim(),outfitTags:d.querySelector('#pc-out').value.trim(),uc:d.querySelector('#pc-uc').value.trim()};applyLegacyReferenceFields(updated,v35CollectRefs(d,refs));cur.enabled=d.querySelector('#pc-en').value==='1';cur.mode=mode;cur.modeProfiles={...cur.modeProfiles,[key]:updated};rr.pcCharacter=normalizePcCharacter(cur);saveRoomSettings(rr);v35Saved()};d.querySelector('#pc-en').addEventListener('change',saveProfile);d.querySelectorAll('#pc-name,#pc-app,#pc-out,#pc-uc,[data-ref-enabled],[data-ref-type],[data-ref-strength],[data-ref-fidelity]').forEach(x=>x?.addEventListener('change',saveProfile));d.querySelector('#pc-mode').addEventListener('change',e=>{saveProfile();const rr=getRoomSettings(),cur=normalizePcCharacter(rr.pcCharacter||{});cur.mode=normalizePcSlotMode(e.target.value);rr.pcCharacter=normalizePcCharacter(cur);saveRoomSettings(rr);v35Saved();renderV35PcDetail(d)});bindV35RefUi(d,()=>d.querySelector('#pc-name').value.trim()||'pc',saveProfile)}
+    function renderV35PcDetail(d, selectedPreset = '') {
+        const roomId = getRoomId();
+        const pc = getRoomPcCharacter();
+        const mode = pc.mode;
+        const profileKey = mode === 'visible' ? 'visible' : 'pov';
+        const profile = pc.modeProfiles[profileKey];
+        const refs = normalizeCharacterReferences(profile);
+        const storedRefCount = refs.filter(ref => ref.assetId).length;
+        const refUnsupported = !supportsNaiPreciseReference(getGlobalSettings().naiModel) && storedRefCount > 0;
+        d.innerHTML = `<div class="section" style="padding-top:0"><div class="section-title">Player Character</div>
+            <div class="field"><label>Enabled</label><select class="select" id="pc-en"><option value="1" ${pc.enabled?'selected':''}>켜기</option><option value="0" ${!pc.enabled?'selected':''}>끄기</option></select></div>
+            <div class="field"><label>Mode</label><select class="select" id="pc-mode"><option value="pov" ${mode==='pov'?'selected':''}>POV</option><option value="visible" ${mode==='visible'?'selected':''}>Visible</option><option value="auto" ${mode==='auto'?'selected':''}>자동</option></select></div><div class="help">이 방에 자동 저장돼. 자동과 POV는 같은 외형을 쓰고, Visible은 별도로 저장해.</div>
+            <div class="field"><label>이름</label><input class="input" id="pc-name" value="${escapeHtml(profile.name||'PC')}"></div>
+            <div class="field"><label>Appearance</label><textarea class="ta default" id="pc-app">${escapeHtml(profile.appearanceTags||'')}</textarea></div>
+            <div class="field"><label>Default outfit</label><textarea class="ta compact" id="pc-out">${escapeHtml(profile.outfitTags||'')}</textarea></div>
+            <div class="field"><label>UC</label><textarea class="ta compact" id="pc-uc">${escapeHtml(profile.uc||'')}</textarea></div></div>
+            <div class="section">
+                <div class="section-title">페소 외형 프리셋</div>
+                <div class="help">현재 모드의 이름·외형·의상·UC·레퍼런스를 보관해. 다른 방이나 다른 모드에도 불러올 수 있어.</div>
+                <div class="field"><label for="pc-preset-name">프리셋 이름</label>
+                    <input class="input" id="pc-preset-name" placeholder="예: 청 · 평상복"></div>
+                <button class="btn" type="button" id="pc-preset-save">현재 외형 저장</button>
+                <div class="field"><label for="pc-preset-list">저장한 외형</label>
+                    <select class="select" id="pc-preset-list"></select></div>
+                <div class="qbtns"><button class="btn" type="button" id="pc-preset-apply">이 모드에 적용</button>
+                    <button class="btn ghost" type="button" id="pc-preset-delete">삭제</button></div>
+            </div><div class="section"><div class="section-title">레퍼런스 · ${profileKey.toUpperCase()} 프로필<span class="grow"></span>${refUnsupported?`<span class="help">레퍼런스 ${storedRefCount}개 저장됨 · V5 미지원</span>`:''}</div>${refs.map(v35RefHtml).join('')}</div>`;
+        const field = selector => d.querySelector(selector);
+        const presets = field('#pc-preset-list');
+        const presetName = field('#pc-preset-name');
+        const readPresets = () => getGlobalSettings().pcAppearancePresets;
+        function refreshPresets(selected) {
+            const list = readPresets();
+            presets.replaceChildren(new Option(list.length ? '외형 선택…' : '저장한 외형 없음', ''));
+            for (const preset of list) presets.add(new Option(preset.name, preset.name));
+            presets.value = selected || '';
+            field('#pc-preset-apply').disabled = field('#pc-preset-delete').disabled = !presets.value;
+        }
+        refreshPresets(selectedPreset);
+        presets.onchange = () => {
+            presetName.value = presets.value;
+            field('#pc-preset-apply').disabled = field('#pc-preset-delete').disabled = !presets.value;
+        };
+        function saveProfile(nextMode = mode) {
+            if (getRoomId() !== roomId || !presets.isConnected) throw new Error('방이 바뀌었어. 주인공 설정을 다시 열어줘.');
+            const room = getRoomSettings();
+            const current = room.pcCharacter;
+            const updated = normalizePcModeProfile({
+                name: field('#pc-name').value.trim() || 'PC',
+                appearanceTags: field('#pc-app').value,
+                outfitTags: field('#pc-out').value,
+                uc: field('#pc-uc').value.trim(),
+                references: v35CollectRefs(d, refs)
+            });
+            current.enabled = field('#pc-en').value === '1';
+            current.mode = nextMode;
+            current.modeProfiles[profileKey] = updated;
+            saveRoomSettings(room);
+            v35Saved();
+            return updated;
+        }
+        const run = action => {
+            try { action(); }
+            catch (err) { v35Toast(err.message || String(err), 'error', 0); }
+        };
+        const saveFields = () => run(() => saveProfile());
+        d.querySelectorAll('#pc-name,#pc-app,#pc-out,#pc-uc').forEach(el => el.addEventListener('input', saveFields));
+        d.querySelectorAll('[data-ref-enabled],[data-ref-type],[data-ref-strength],[data-ref-fidelity]')
+            .forEach(el => el.addEventListener('change', saveFields));
+        const refreshCharacters = () => renderV35Characters(d.closest('#v35-settings-page'));
+        field('#pc-en').onchange = () => run(() => { saveProfile(); refreshCharacters(); });
+        field('#pc-mode').onchange = e => run(() => { saveProfile(e.target.value); refreshCharacters(); });
+        bindV35RefUi(d, () => field('#pc-name').value.trim() || 'pc', () => saveProfile());
+
+        field('#pc-preset-save').onclick = () => run(() => {
+            const name = presetName.value.trim();
+            if (!name) { presetName.focus(); return v35Toast('저장할 외형 이름을 입력해.', 'info'); }
+            const list = readPresets();
+            if (getQuickSlotByName(list, name) && !confirm(`“${name}”에 현재 외형을 덮어쓸까?`)) return;
+            const updated = saveProfile();
+            v35SaveGlobal({ pcAppearancePresets: [...list.filter(p => p.name !== name), { name, profile: updated }] });
+            refreshPresets(name);
+            v35Toast(`외형 저장됨 · ${name}`, 'success');
+        });
+        field('#pc-preset-apply').onclick = () => run(() => {
+            if (getRoomId() !== roomId) throw new Error('방이 바뀌었어. 주인공 설정을 다시 열어줘.');
+            const saved = getQuickSlotByName(readPresets(), presets.value);
+            if (!saved) return refreshPresets('');
+            const room = getRoomSettings();
+            room.pcCharacter.modeProfiles[profileKey] = normalizePcModeProfile(saved.profile);
+            saveRoomSettings(room);
+            renderV35PcDetail(d, saved.name);
+            v35Saved();
+            v35Toast(`외형 적용됨 · ${saved.name}`, 'success');
+        });
+        field('#pc-preset-delete').onclick = () => run(() => {
+            const name = presets.value;
+            if (!name || !confirm(`저장한 외형 “${name}”을 삭제할까?`)) return;
+            v35SaveGlobal({ pcAppearancePresets: readPresets().filter(p => p.name !== name) });
+            presetName.value = '';
+            refreshPresets('');
+        });
+    }
 
 
     /* ============================================================
