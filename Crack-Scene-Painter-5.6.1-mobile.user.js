@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.5
+// @version      5.7.6
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.4: 주인공 설정과 스튜디오·만화 편집기의 한국어 표시.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.6: 모델 영문·한글 병기, 설정 탭 가로 위치 유지.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.5';
+    const CSP_VERSION = '5.7.6';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -9289,10 +9289,10 @@ ${JSON.stringify(safePlan, null, 2)}
     function buildNaiModelOptionsHtml(selectedModel) {
         const selected = normalizeNaiModel(selectedModel);
         return [
-            { value: NAI_V5_FULL_MODEL, label: 'NAI V5 전체판' },
-            { value: NAI_V5_CURATED_MODEL, label: 'NAI V5 엄선판' },
-            { value: NAI_V45_FULL_MODEL, label: 'NAI V4.5 전체판' },
-            { value: NAI_V45_CURATED_MODEL, label: 'NAI V4.5 엄선판' }
+            { value: NAI_V5_FULL_MODEL, label: 'V5 Full(전체판)' },
+            { value: NAI_V5_CURATED_MODEL, label: 'V5 Curated(엄선판)' },
+            { value: NAI_V45_FULL_MODEL, label: 'V4.5 Full(전체판)' },
+            { value: NAI_V45_CURATED_MODEL, label: 'V4.5 Curated(엄선판)' }
         ].map(item => (
             `<option value="${item.value}" ${item.value === selected ? 'selected' : ''}>${item.label}</option>`
         )).join('');
@@ -12359,7 +12359,49 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const endDrag=e=>{if(!state.drag)return;state.drag=false;main.classList.remove('is-dragging');try{if(e?.pointerId!=null&&main.hasPointerCapture?.(e.pointerId))main.releasePointerCapture(e.pointerId)}catch(_){}};
         main.addEventListener('pointerup',endDrag);main.addEventListener('pointercancel',endDrag);main.addEventListener('lostpointercapture',()=>{state.drag=false;main.classList.remove('is-dragging')})
     }
-    function openV35Settings(page=''){if(page)patchV35Ui('settings',{page});const cur=getV35UiState().settings.page||'connection',{root,app}=mountV35('settings');root.dataset.view='settings';const pages=[['connection','🔌 연결'],['characters','🎭 캐릭터'],['world','🌍 세계관 & 설정'],['generation','🎨 생성'],['storage','💾 저장'],['advanced','🛠 고급']];app.innerHTML=`<div class="v35-top"><div class="v35-brand">⚙ 장면 삽화</div><span class="badge" id="v35-settings-version">v${CSP_VERSION}</span><div class="grow"></div><span class="help" id="v35-save-state">저장됨</span><button class="iconbtn" id="v35-s-close">×</button></div><div class="settings-body"><nav class="settings-nav">${pages.map(([id,l])=>`<button class="navbtn ${cur===id?'active':''}" data-spage="${id}">${l}</button>`).join('')}<div class="grow"></div></nav><main class="settings-content"><div class="settings-page" id="v35-settings-page"></div></main></div>`;root.querySelector('#v35-s-close').onclick=()=>cspV35Session?renderV35Studio():closeV35();root.querySelectorAll('[data-spage]').forEach(b=>b.addEventListener('click',()=>{patchV35Ui('settings',{page:b.dataset.spage});openV35Settings()}));renderV35SettingsPage(root,cur)}
+    function openV35Settings(page = '') {
+        if (page) patchV35Ui('settings', { page });
+        const currentPage = page || getV35UiState().settings.page || 'connection';
+        let root = cspV35Root;
+        if (root?.dataset.view !== 'settings') {
+            const mounted = mountV35('settings');
+            root = mounted.root;
+            root.dataset.view = 'settings';
+            const pages = [
+                ['connection', '🔌 연결'], ['characters', '🎭 캐릭터'], ['world', '🌍 세계관 & 설정'],
+                ['generation', '🎨 생성'], ['storage', '💾 저장'], ['advanced', '🛠 고급']
+            ];
+            mounted.app.innerHTML = `<div class="v35-top"><div class="v35-brand">⚙ 장면 삽화</div><span class="badge" id="v35-settings-version">v${CSP_VERSION}</span><div class="grow"></div><span class="help" id="v35-save-state">저장됨</span><button class="iconbtn" id="v35-s-close">×</button></div><div class="settings-body"><nav class="settings-nav">${pages.map(([id,l])=>`<button type="button" class="navbtn" data-spage="${id}">${l}</button>`).join('')}<div class="grow"></div></nav><main class="settings-content"><div class="settings-page" id="v35-settings-page"></div></main></div>`;
+            root.querySelector('#v35-s-close').onclick = () => cspV35Session ? renderV35Studio() : closeV35();
+            root.querySelector('.settings-nav').addEventListener('click', event => {
+                const button = event.target.closest('[data-spage]');
+                if (button && button.dataset.spage !== root.dataset.settingsPage) openV35Settings(button.dataset.spage);
+            });
+        }
+
+        const nav = root.querySelector('.settings-nav');
+        for (const button of nav.querySelectorAll('[data-spage]')) {
+            const active = button.dataset.spage === currentPage;
+            button.classList.toggle('active', active);
+            if (active) button.setAttribute('aria-current', 'page');
+            else button.removeAttribute('aria-current');
+        }
+        const previous = root.querySelector('#v35-settings-page');
+        const next = previous.cloneNode(false);
+        next.removeAttribute('data-idx');
+        previous.replaceWith(next);
+        if (root.dataset.settingsPage !== currentPage) next.parentElement.scrollTop = 0;
+        root.dataset.settingsPage = currentPage;
+        renderV35SettingsPage(root, currentPage);
+
+        const active = nav.querySelector('[aria-current="page"]');
+        if (active && nav.scrollWidth > nav.clientWidth) {
+            const item = active.getBoundingClientRect();
+            const strip = nav.getBoundingClientRect();
+            if (item.right > strip.right) nav.scrollLeft += item.right - strip.right;
+            else if (item.left < strip.left) nav.scrollLeft -= strip.left - item.left;
+        }
+    }
     function v35Saved(text='저장됨 · 방금'){const e=cspV35Root?.querySelector('#v35-save-state');if(e){e.textContent=text;setTimeout(()=>{if(e.isConnected)e.textContent='저장됨'},2200)}}
     function v35SaveGlobal(patch){const n={...getGlobalSettings(),...(patch||{})};saveGlobalSettings(n);v35Saved();return n}
     function saveV35Vc(value){
@@ -14393,7 +14435,7 @@ function pcHtml(s){
   const toolBody=s.tool==='characters'?charactersHtml(s):s.tool==='instructions'?instructionsHtml():s.tool==='json'?jsonHtml(s):'';
   const film=p?`<span class="film-label">컷</span><div class="pchips">${p.panels.map((x,i)=>`<button type="button" class="pchip ${s.comicSel===i?'on':''}" data-cc-panel="${i}" title="${esc(x.beatKo)}"><b>${i+1}</b>${SHOT[x.shot]||esc(x.shot)}${s.locked.has(x.id)?' 🔒':''}${x.texts.length?`<span class="pc-t">💬${x.texts.length}</span>`:''}</button>`).join('')}</div><div class="grow"></div><span class="film-meta">${LAYOUT_LABELS[p.page.layout]} · ${p.page.readingDirection==='rtl'?'오른쪽부터':'왼쪽부터'} 읽기 · 배치는 실제 그림과 다를 수 있어</span>`:'<span class="film-label">컷</span><span class="help">콘티를 만들면 컷이 여기 나란히 보여.</span>';
   return `<div class="veil"><div class="v35-app" role="dialog" aria-modal="true" aria-label="만화 스튜디오">
-<div class="v35-top"><div class="v35-brand"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 장면 삽화 <small>만화 스튜디오</small></div><span class="topsep" aria-hidden="true"></span><select class="select q" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'NAI V5 전체판',[MODEL_CURATED]:'NAI V5 엄선판'},s.generation.model)}</select><select class="select q" id="cc-quality" aria-label="V5 품질" ${d}>${opts({none:'품질 · 없음',light:'품질 · 라이트',standard:'품질 · 표준'},s.generation.v5QualityPreset)}</select><select class="select q" id="cc-q-size" aria-label="이미지 크기" ${d}>${sizeOpts(s)}</select><div class="grow"></div><button type="button" class="iconbtn close" id="cc-close" aria-label="닫기" title="닫기 (Esc)">×</button></div>
+<div class="v35-top"><div class="v35-brand"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 장면 삽화 <small>만화 스튜디오</small></div><span class="topsep" aria-hidden="true"></span><select class="select q" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 Full(전체판)',[MODEL_CURATED]:'V5 Curated(엄선판)'},s.generation.model)}</select><select class="select q" id="cc-quality" aria-label="V5 품질" ${d}>${opts({none:'품질 · 없음',light:'품질 · 라이트',standard:'품질 · 표준'},s.generation.v5QualityPreset)}</select><select class="select q" id="cc-q-size" aria-label="이미지 크기" ${d}>${sizeOpts(s)}</select><div class="grow"></div><button type="button" class="iconbtn close" id="cc-close" aria-label="닫기" title="닫기 (Esc)">×</button></div>
 <div class="studio ${s.tool?'panel':''}">
 <div class="rail">${railBtn('characters','👥','인물 외형')}${railBtn('instructions','📜','만화 지침')}<div class="grow"></div>${railBtn('json','⌘','만화 콘티 원본 (JSON)')}</div>
 ${s.tool?`<aside class="context-panel" data-scroll="tool" aria-label="도구 패널"><div class="panel-head"><h3>${toolTitle}</h3><button type="button" class="iconbtn" style="margin-left:auto" data-close-tool aria-label="도구 패널 닫기">×</button></div><fieldset ${d}>${toolBody}</fieldset></aside>`:''}
@@ -14412,7 +14454,7 @@ function mobileHtml(s){
   const body={story:storyHtml,characters:charactersHtml,prompt:promptHtml,generate:generateHtml,instructions:instructionsHtml}[tab](s,true);
   const flag=s.needsReplan?'<span class="v35m-dirty warn">● 옵션 바뀜</span>':s.promptOverride?'<span class="v35m-dirty">● 수정됨</span>':'';
   return `<div class="v35m-top"><button type="button" class="iconbtn" id="cc-close" aria-label="닫기">←</button><div class="v35m-titles"><div class="v35m-title"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg>만화 스튜디오</div>${p?`<div class="v35m-sub">${esc(p.titleKo)}</div>`:''}</div>${flag}<div class="grow"></div>${quotaHtml(s)}<button type="button" class="iconbtn" id="cc-illustration" ${s.busy||!s.markdown?'disabled':''} aria-label="삽화로 전환" title="삽화로 전환">🖼</button></div>
-<div class="v35m-media">${canvasHtml(s,true)}${s.error?`<div class="v35m-error" role="alert">${esc(s.error)}</div>`:''}<div class="v35m-quick"><select class="v35m-chipselect accent" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 전체판',[MODEL_CURATED]:'V5 엄선판'},s.generation.model)}</select><select class="v35m-chipselect" id="cc-quality" aria-label="품질" ${d}>${opts({none:'품질 없음',light:'라이트',standard:'표준'},s.generation.v5QualityPreset)}</select><select class="v35m-chipselect" id="cc-q-size" aria-label="크기" ${d}>${sizeOpts(s)}</select></div></div>
+<div class="v35m-media">${canvasHtml(s,true)}${s.error?`<div class="v35m-error" role="alert">${esc(s.error)}</div>`:''}<div class="v35m-quick"><select class="v35m-chipselect accent" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 Full(전체판)',[MODEL_CURATED]:'V5 Curated(엄선판)'},s.generation.model)}</select><select class="v35m-chipselect" id="cc-quality" aria-label="품질" ${d}>${opts({none:'품질 없음',light:'라이트',standard:'표준'},s.generation.v5QualityPreset)}</select><select class="v35m-chipselect" id="cc-q-size" aria-label="크기" ${d}>${sizeOpts(s)}</select></div></div>
 <div class="v35m-tabs"><div class="v35m-seg" role="tablist">${tabs.map(([k,l])=>`<button type="button" data-tab="${k}" class="${tab===k?'active':''}" role="tab" aria-selected="${tab===k}" ${d}>${l}${k==='prompt'&&s.promptOverride?'<i class="dot"></i>':''}</button>`).join('')}</div></div>
 <div class="v35m-scroll" data-scroll="m"><fieldset ${d}>${body}</fieldset></div>
 ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:''}
