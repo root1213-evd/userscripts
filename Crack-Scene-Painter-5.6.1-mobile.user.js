@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.3
+// @version      5.7.4
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.3: 주인공 자동 저장, 퀵 슬롯에 주인공 포함, 페소 외형 프리셋.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.4: 주인공 설정과 스튜디오·만화 편집기의 한국어 표시.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.3';
+    const CSP_VERSION = '5.7.4';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -449,7 +449,7 @@
         try {
             return Function(`"use strict"; return (${source});`)();
         } catch (err) {
-            throw new Error('Firebase Config를 읽지 못했어요. Firebase 콘솔의 firebaseConfig 객체 전체를 붙여넣어줘.');
+            throw new Error('Firebase 연결 설정를 읽지 못했어요. Firebase 콘솔에서 복사한 설정값(firebaseConfig) 전체를 붙여넣어줘.');
         }
     }
 
@@ -606,7 +606,7 @@
             data: { debug_token: debugToken }
         });
         const token = String(data?.token || '');
-        if (!token) throw new Error('App Check 서버가 토큰을 주지 않았어요.');
+        if (!token) throw new Error('앱 인증 서버가 토큰을 주지 않았어요.');
         const ttl = String(data?.ttl || '').match(/^([\d.]+)s$/);
         const ttlMs = (ttl ? Number(ttl[1]) : 3600) * 1000;
         // 만료 5분 전에 SDK가 새로 받도록 남은 시간을 줄여서 알려준다(짧은 TTL은 절반만 사용).
@@ -616,7 +616,7 @@
     async function ensureFirebaseAppCheck(app, firebaseConfig, debugToken, sdkVersion) {
         if (firebaseAppChecks.has(app.name)) return firebaseAppChecks.get(app.name);
         const missing = ['apiKey', 'projectId', 'appId'].filter(key => !String(firebaseConfig?.[key] || '').trim());
-        if (missing.length) throw new Error(`App Check를 쓰려면 Firebase Config에 ${missing.join('·')} 값이 있어야 해요.`);
+        if (missing.length) throw new Error(`App Check를 쓰려면 Firebase 연결 설정에 ${missing.join('·')} 값이 있어야 해요.`);
         const appCheckModule = await loadFirebaseAppCheckModule(sdkVersion);
         if (firebaseAppChecks.has(app.name)) return firebaseAppChecks.get(app.name);
         const appCheck = appCheckModule.initializeAppCheck(app, {
@@ -631,7 +631,7 @@
     async function callFirebaseAiLogicGenerateContent(geminiRequest, payload) {
         const firebaseConfig = parseFirebaseConfigInput(geminiRequest.firebaseConfigJson);
         if (!firebaseConfig || typeof firebaseConfig !== 'object') {
-            throw new Error('Firebase Config가 비어 있어요.');
+            throw new Error('Firebase 연결 설정가 비어 있어요.');
         }
 
         const location = String(geminiRequest.firebaseLocation || 'global').trim() || 'global';
@@ -653,7 +653,7 @@
             } catch (err) {
                 const message = String(err?.message || err || '').replace(/\s+/g, ' ').trim();
                 const hint = /\b(400|403|404)\b/.test(message)
-                    ? ' · Firebase 콘솔 > App Check > 앱 메뉴 > 디버그 토큰 관리에 이 토큰이 등록돼 있는지, Firebase Config가 같은 프로젝트·앱인지 확인해줘.'
+                    ? ' · Firebase 콘솔 > App Check > 앱 메뉴 > 디버그 토큰 관리에 이 토큰이 등록돼 있는지, Firebase 연결 설정가 같은 프로젝트·앱인지 확인해줘.'
                     : '';
                 throw new Error(`Firebase App Check 토큰 확인 실패: ${message || '알 수 없는 오류'}${hint}`);
             }
@@ -699,7 +699,7 @@
             const message = String(err?.message || err || '').replace(/\s+/g, ' ').trim();
             const status = Number(err?.customData?.status) || 0;
             const appCheckHint = (status === 401 || status === 403 || /\b40[13]\b/.test(message)) && /app.?check|unauthenticated|attestation/i.test(message)
-                ? (debugToken ? ' · App Check 디버그 토큰이 콘솔에 등록돼 있는지 확인해줘.' : ' · Firebase가 App Check를 요구해요. 설정의 App Check 디버그 토큰 칸을 채워줘.')
+                ? (debugToken ? ' · 앱 인증용 디버그 토큰이 콘솔에 등록돼 있는지 확인해줘.' : ' · Firebase가 App Check를 요구해요. 설정의 앱 인증용 디버그 토큰 칸을 채워줘.')
                 : '';
             throw new Error(`Firebase AI Logic 호출 실패: ${message || '알 수 없는 오류'}${appCheckHint}`);
         }
@@ -994,7 +994,7 @@
         let provider = normalizeSceneAnalyzerProvider(global?.geminiProvider);
         const hasFirebaseConfig = !!String(global?.firebaseConfigJson || '').trim();
 
-        // 구형 설치에서 Vertex가 저장돼 있던 경우, Firebase Config가 있으면 Firebase로 승격한다.
+        // 구형 설치에서 Vertex가 저장돼 있던 경우, Firebase 연결 설정가 있으면 Firebase로 승격한다.
         if (String(global?.geminiProvider || '').trim().toLowerCase() === 'vertex' && hasFirebaseConfig) {
             provider = 'firebase';
         }
@@ -1023,7 +1023,7 @@
             const model = normalizeDeepSeekModelId(global?.deepseekModel);
             if (!apiKey) {
                 if (silent) return null;
-                throw new Error('DeepSeek API Key가 비어 있어요. 설정에서 DeepSeek API Key를 입력해줘.');
+                throw new Error('DeepSeek API 키가 비어 있어요. 설정에서 DeepSeek API 키를 입력해줘.');
             }
             headers.Authorization = `Bearer ${apiKey}`;
             debugLog('Scene analyzer request provider', { provider, model, thinkingMode: global?.geminiThinkingMode || 'auto' });
@@ -1054,7 +1054,7 @@
 
             if (!firebaseConfigJson) {
                 if (silent) return null;
-                throw new Error('Firebase AI Logic 사용 시 Firebase Config가 필요해요.');
+                throw new Error('Firebase AI Logic 사용 시 Firebase 연결 설정가 필요해요.');
             }
 
             return {
@@ -1071,7 +1071,7 @@
         const apiKey = String(global?.googleApiKey || '').trim();
         if (!apiKey) {
             if (silent) return null;
-            throw new Error('Gemini API Key가 비어 있어요. 설정에서 Google Gemini API Key를 입력해줘.');
+            throw new Error('Gemini API 키가 비어 있어요. 설정에서 Google Gemini API 키를 입력해줘.');
         }
 
         return {
@@ -1298,7 +1298,7 @@
         if (raw.startsWith(COMPRESSED_JSON_PREFIX)) {
             try {
                 // fflate(@require)가 없으면 압축값을 읽을 수 없다. 빈 값으로 조용히 넘기지 않고 실패로 처리한다.
-                if (!cspFflate?.gunzipSync || !cspFflate?.strFromU8) throw new Error('fflate is not available');
+                if (!cspFflate?.gunzipSync || !cspFflate?.strFromU8) throw new Error('압축 해제 도구를 불러오지 못했어요.');
                 const payload = raw.slice(COMPRESSED_JSON_PREFIX.length);
                 const json = cspFflate.strFromU8(cspFflate.gunzipSync(base64ToBytes(payload)));
                 const parsed = JSON.parse(json);
@@ -2348,26 +2348,14 @@ director.lightingIntent:
 
     function getNaiUcPresetLabel(ucPreset, model = '') {
         const preset = normalizeNaiUcPresetForModel(ucPreset, model || getGlobalSettings().naiModel);
-        if (preset === 1) return 'Light UC';
-        if (preset === 2) return 'None';
-        if (preset === 3) return 'Human Focus UC';
-        if (preset === 4) return 'Furry Focus UC';
-        return 'Heavy UC';
+        return ['강하게 제외', '가볍게 제외', '없음', '인물 중심', '수인 중심'][preset];
     }
 
     function buildNaiUcPresetOptionsHtml(selectedValue, model = '') {
         const normalizedModel = normalizeNaiModel(model || getGlobalSettings().naiModel);
         const selected = normalizeNaiUcPresetForModel(selectedValue, normalizedModel);
-        const familyLabel = isNaiV5Model(normalizedModel) ? 'V5' : 'V4.5';
-        const options = [
-            { value: 2, label: 'None' },
-            { value: 0, label: `Heavy UC · ${familyLabel}` },
-            { value: 1, label: `Light UC · ${familyLabel}` },
-            { value: 3, label: `Human Focus UC · ${familyLabel}` }
-        ];
-        if (normalizedModel !== NAI_V45_CURATED_MODEL) {
-            options.push({ value: 4, label: `Furry Focus UC · ${familyLabel}` });
-        }
+        const values = normalizedModel === NAI_V45_CURATED_MODEL ? [2, 0, 1, 3] : [2, 0, 1, 3, 4];
+        const options = values.map(value => ({ value, label: getNaiUcPresetLabel(value, normalizedModel) }));
         return options.map(option => `<option value="${option.value}" ${selected === option.value ? 'selected' : ''}>${option.label}</option>`).join('');
     }
 
@@ -2847,7 +2835,7 @@ director.lightingIntent:
 
         saved.geminiProvider = 'firebase';
         saveGlobalSettings(saved);
-        console.warn('[Crack Scene Painter] Firebase Config가 있어서 Scene Analyzer provider를 firebase로 자동 보정했습니다.');
+        console.warn('[Crack Scene Painter] Firebase 연결 설정가 있어서 Scene Analyzer provider를 firebase로 자동 보정했습니다.');
     }
 
     function getRoomSettings() {
@@ -3627,7 +3615,7 @@ director.lightingIntent:
                 db.onclose = () => { imageDbPromise = null; };
                 resolve(db);
             };
-            req.onerror = () => reject(req.error || new Error('IndexedDB를 열지 못했어요.'));
+            req.onerror = () => reject(req.error || new Error('브라우저의 이미지 저장소를 열지 못했어요.'));
         }).catch(err => {
             // 실패한 Promise를 캐시하면 새로고침 전까지 모든 이미지 저장/조회가 계속 실패한다.
             imageDbPromise = null;
@@ -4160,7 +4148,7 @@ director.lightingIntent:
         if (!cache) {
             return `
                 <div><b>상태:</b> 로컬 태그북 없음</div>
-                <div class="csp-storage-top">[태그북 다운로드/업데이트]를 누르면 이 브라우저 IndexedDB에 저장해.</div>
+                <div class="csp-storage-top">[태그북 다운로드/업데이트]를 누르면 이 브라우저의 저장소에 보관해.</div>
             `;
         }
 
@@ -4184,10 +4172,10 @@ director.lightingIntent:
 
         return `
             <div><b>상태:</b> 로컬 저장됨 · <b>프롬프트용:</b> ${escapeHtml(String(filteredCount))}개 · <b>원본:</b> ${escapeHtml(String(rawCount))}개 · <b>제외:</b> ${escapeHtml(String(removedCount))}개</div>
-            <div><b>저장 방식:</b> ${escapeHtml(storageMode)} / ${escapeHtml(compactFormat)} · <b>원본 CSV 보관:</b> ${originalStored ? '예' : '아니오'}${compactBytes ? ` · <b>compact:</b> ${escapeHtml(formatBytes(compactBytes))}` : ''}</div>
+            <div><b>저장 방식:</b> ${escapeHtml(({compact:'압축본',raw:'원본','compact-from-csv':'원본 목록 압축'})[storageMode] || storageMode)} / ${escapeHtml(({indexed:'검색 색인',legacy:'이전 형식','lite-minimal':'경량 형식'})[compactFormat] || compactFormat)} · <b>원본 CSV 보관:</b> ${originalStored ? '예' : '아니오'}${compactBytes ? ` · <b>압축 용량:</b> ${escapeHtml(formatBytes(compactBytes))}` : ''}</div>
             <div><b>제외 상위 카테고리:</b> ${escapeHtml(excludedText)}</div>
             ${removedBreakdown ? `<div><b>제외 내역:</b> ${escapeHtml(removedBreakdown)}</div>` : ''}
-            <div><b>업데이트:</b> ${escapeHtml(formatLocalDateTime(cache.updatedAt))} · <b>원본 CSV 크기:</b> ${escapeHtml(formatBytes(csvBytes || 0))} · <b>JSON:</b> ${escapeHtml(formatBytes(cache.taxonomyBytes || 0))}</div>
+            <div><b>업데이트:</b> ${escapeHtml(formatLocalDateTime(cache.updatedAt))} · <b>원본 CSV 크기:</b> ${escapeHtml(formatBytes(csvBytes || 0))} · <b>분류표 용량:</b> ${escapeHtml(formatBytes(cache.taxonomyBytes || 0))}</div>
             <div class="csp-storage-top">출처: ${escapeHtml(cache.repoUrl || cache.compactUrl || cache.csvUrl || '')}</div>
         `;
     }
@@ -4196,8 +4184,8 @@ director.lightingIntent:
         const cleanCsvUrl = String(csvUrl || DEFAULT_DANBOORU_TAGBOOK_CSV_URL).trim();
         const cleanTaxonomyUrl = String(taxonomyUrl || DEFAULT_DANBOORU_TAXONOMY_URL).trim();
         const cleanRepoUrl = String(repoUrl || DEFAULT_DANBOORU_TAGBOOK_REPO_URL).trim();
-        if (!/^https?:\/\//i.test(cleanCsvUrl)) throw new Error('CSV URL은 http/https 주소여야 해.');
-        if (!/^https?:\/\//i.test(cleanTaxonomyUrl)) throw new Error('taxonomy URL은 http/https 주소여야 해.');
+        if (!/^https?:\/\//i.test(cleanCsvUrl)) throw new Error('태그 목록(CSV) 주소는 http/https 주소여야 해.');
+        if (!/^https?:\/\//i.test(cleanTaxonomyUrl)) throw new Error('태그 분류표 주소는 http/https 주소여야 해.');
 
         const [csvText, taxonomyText] = await Promise.all([
             requestText({ url: cleanCsvUrl }),
@@ -4823,7 +4811,7 @@ director.lightingIntent:
         return new Promise((resolve, reject) => {
             const img = new Image();
             img.onload = () => resolve(img);
-            img.onerror = () => reject(new Error('Reference 이미지를 읽지 못했어요.'));
+            img.onerror = () => reject(new Error('참고 이미지를 읽지 못했어요.'));
             img.src = dataUrl;
         });
     }
@@ -4920,7 +4908,7 @@ director.lightingIntent:
         }
         const skipped = summary.items.length - prepared.length;
         if (skipped) {
-            showToast(`⚠️ Reference 이미지 ${skipped}개를 읽지 못해 빼고 생성해요. 저장 폴더 연결·권한을 확인해줘.`);
+            showToast(`⚠️ 참고 이미지 ${skipped}개를 읽지 못해 빼고 생성해요. 저장 폴더 연결·권한을 확인해줘.`);
         }
         return prepared;
     }
@@ -5034,7 +5022,7 @@ director.lightingIntent:
     function getNaiPaymentRoute(settings = {}, model = '', account = null, options = {}) {
         const normalizedModel = normalizeNaiModel(model);
         if (!isNaiV5Model(normalizedModel)) return { kind: 'legacy', label: 'V4.5 기본 생성', consumesAnlas: false };
-        if (!isV5SharedTrialEligible(settings, normalizedModel, options)) return { kind: 'anlas_settings', label: 'Anlas 사용 설정', consumesAnlas: true };
+        if (!isV5SharedTrialEligible(settings, normalizedModel, options)) return { kind: 'anlas_settings', label: '안라스 사용 설정', consumesAnlas: true };
         const quota = account?.quota || { status: 'unavailable' };
         if (quota.status === 'available' || quota.status === 'low') return { kind: 'v5_quota', label: 'V5 무료 할당량', consumesAnlas: false };
         if (quota.status === 'exhausted' || quota.status === 'not_applicable') {
@@ -5068,9 +5056,9 @@ director.lightingIntent:
         } else if (status === 400 && /refresh novelai|image url|third.?party tool/i.test(detail)) {
             message = 'NAI 구형 계정 조회 주소가 거부됐어요. 확프를 최신 버전으로 다시 설치해줘.';
         } else if (status) {
-            message = `NAI 계정/구독 조회 실패 (HTTP ${status})${detail ? ` · ${detail}` : ''}`;
+            message = `노벨AI 계정/구독 조회 실패 (HTTP ${status})${detail ? ` · ${detail}` : ''}`;
         } else {
-            message = `NAI 계정/구독 조회에 연결하지 못했어요${detail ? ` · ${detail}` : ''}`;
+            message = `노벨AI 계정/구독 조회에 연결하지 못했어요${detail ? ` · ${detail}` : ''}`;
         }
 
         const wrapped = new Error(message);
@@ -5113,13 +5101,13 @@ director.lightingIntent:
             }
         }
 
-        throw formatNaiAccountLookupError(preferredError || lastError || new Error('NAI 계정 정보를 읽지 못했어요.'));
+        throw formatNaiAccountLookupError(preferredError || lastError || new Error('노벨AI 계정 정보를 읽지 못했어요.'));
     }
 
     async function fetchNaiAnlasBalance(apiKeyOverride = '', options = {}) {
         const global = getGlobalSettings();
         const apiKey = String(apiKeyOverride || global.naiApiKey || '').trim();
-        if (!apiKey) throw new Error('NAI Persistent API Token이 비어 있어요.');
+        if (!apiKey) throw new Error('노벨AI 영구 인증 토큰이 비어 있어요.');
 
         const canUseCache = !apiKeyOverride && options.force !== true;
         if (canUseCache && naiAccountStatusCache && Date.now() - naiAccountStatusFetchedAt < 30000) {
@@ -5146,7 +5134,7 @@ director.lightingIntent:
                 total = fixed + purchased;
             }
 
-            if (![fixed, purchased, total].every(Number.isFinite)) throw new Error('잔여 Anlas 값을 읽지 못했어요.');
+            if (![fixed, purchased, total].every(Number.isFinite)) throw new Error('잔여 안라스 값을 읽지 못했어요.');
             const result = {
                 total,
                 fixed,
@@ -5420,7 +5408,7 @@ director.lightingIntent:
     }
 
     async function saveReferenceFileToLibrary(file, slotName = 'character') {
-        if (!file) throw new Error('Reference 이미지 파일이 없어요.');
+        if (!file) throw new Error('참고 이미지 파일이 없어요.');
         const filename = makeReferenceFileName(slotName, file.name || 'reference.png');
 
         if (!supportsImageFolder()) {
@@ -6752,7 +6740,7 @@ director.lightingIntent:
 
     async function fetchCspCrackJson(url) {
         const token = getCspCrackAccessToken();
-        if (!token) throw new Error('Crack access_token을 읽지 못했어요.');
+        if (!token) throw new Error('크랙 로그인 정보를 읽지 못했어요.');
         const startedAt = performance.now();
         const requestController = new AbortController();
         let timedOut = false;
@@ -7592,7 +7580,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result || ''));
-            reader.onerror = () => reject(reader.error || new Error('Blob을 data URL로 변환하지 못했어요.'));
+            reader.onerror = () => reject(reader.error || new Error('이미지 데이터를 읽을 수 있는 주소로 변환하지 못했어요.'));
             reader.readAsDataURL(blob);
         });
     }
@@ -9301,10 +9289,10 @@ ${JSON.stringify(safePlan, null, 2)}
     function buildNaiModelOptionsHtml(selectedModel) {
         const selected = normalizeNaiModel(selectedModel);
         return [
-            { value: NAI_V5_FULL_MODEL, label: 'NAI V5 Full' },
-            { value: NAI_V5_CURATED_MODEL, label: 'NAI V5 Curated' },
-            { value: NAI_V45_FULL_MODEL, label: 'NAI V4.5 Full' },
-            { value: NAI_V45_CURATED_MODEL, label: 'NAI V4.5 Curated' }
+            { value: NAI_V5_FULL_MODEL, label: 'NAI V5 전체판' },
+            { value: NAI_V5_CURATED_MODEL, label: 'NAI V5 엄선판' },
+            { value: NAI_V45_FULL_MODEL, label: 'NAI V4.5 전체판' },
+            { value: NAI_V45_CURATED_MODEL, label: 'NAI V4.5 엄선판' }
         ].map(item => (
             `<option value="${item.value}" ${item.value === selected ? 'selected' : ''}>${item.label}</option>`
         )).join('');
@@ -9528,7 +9516,7 @@ ${JSON.stringify(safePlan, null, 2)}
             const key = `${account.quota.status}:${account.fixed}:${account.purchased}`;
             if (lastV5QuotaConfirmationKey === key) return;
             const proceed = confirm(`V5 무료 할당량을 모두 사용했어요. 이번 생성은 ${route.label}로 처리될 수 있어요. 계속할까요?`);
-            if (!proceed) throw new Error('V5 할당량 소진 후 Anlas 사용을 취소했어요.');
+            if (!proceed) throw new Error('V5 할당량 소진 후 안라스 사용을 취소했어요.');
             lastV5QuotaConfirmationKey = key;
         } catch (err) {
             if (/취소했어요/.test(String(err?.message || ''))) throw err;
@@ -9540,7 +9528,7 @@ ${JSON.stringify(safePlan, null, 2)}
         throwIfCspAborted(signal);
         const global = getGlobalSettings();
         if (!global.naiApiKey) {
-            throw new Error('NAI API Key / Token이 비어 있어요.');
+            throw new Error('노벨AI 인증 키 또는 토큰이 비어 있어요.');
         }
 
         const model = normalizeNaiModel(settings?.model || global.naiModel || NAI_DEFAULT_MODEL);
@@ -11138,21 +11126,21 @@ ${JSON.stringify(safePlan, null, 2)}
         const batteryUnknown=eligibleV5Quota&&(quota.mode==='loading'||quota.mode==='unknown');
         const needsAnlasNow=total>0&&!(nowUsesBattery||baseGenerationFree);
         const costLine=total<=0
-            ? '0 Anlas'
+            ? '0 안라스'
             : (nowUsesBattery
-                ? `배터리 사용 · Anlas 사용 시 예상 ${total} Anlas`
+                ? `배터리 사용 · 안라스 사용 시 예상 ${total} 안라스`
                 : (batteryUnknown
-                    ? `Anlas 기준 예상 ${total} Anlas`
-                    : `예상 ${total} Anlas`));
+                    ? `안라스 기준 예상 ${total} 안라스`
+                    : `예상 ${total} 안라스`));
         const chipText=total<=0?'0':`예상 ${total}`;
         const hint=[
             `${Math.max(1,Number(settings.width||832))}×${Math.max(1,Number(settings.height||1216))}`,
-            `${Math.max(1,Number(settings.steps||28))} steps`,
+            `${Math.max(1,Number(settings.steps||28))}단계`,
             samples>1?`${samples}장 생성`:'1장 생성',
             family==='v5'?'V5 1.5배 기준':'V4.5 기준'
         ];
-        if(baseGenerationFree)hint.push('Opus 무료 조건으로 기본 생성비 0');
-        if(preciseExtra>0)hint.push(`Precise Reference ${refCount}장 +${preciseExtra} Anlas`);
+        if(baseGenerationFree)hint.push('오푸스 구독의 무료 조건으로 기본 생성비 0');
+        if(preciseExtra>0)hint.push(`정밀 참고 이미지 ${refCount}장 +${preciseExtra} 안라스`);
         if(batteryUnknown)hint.push('배터리 적용 여부 확인 전');
         return {family,tier,samples,refCount,preciseExtra,basePerImage,baseTotal,total,baseGenerationFree,eligibleV5Quota,nowUsesBattery,batteryUnknown,needsAnlasNow,costLine,chipText,hint:hint.join(' · ')};
     }
@@ -11191,7 +11179,7 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
             if (force) {
                 session.quotaRefreshStatus = session.quota.status === 'unavailable'
                     ? 'NovelAI 응답에서 배터리 잔량을 확인할 수 없었어.'
-                    : `잔량 확인 완료 · Anlas ${Number(account.total).toLocaleString()}`;
+                    : `잔량 확인 완료 · 안라스 ${Number(account.total).toLocaleString()}`;
             }
         } catch (_) {
             if (!isCurrent()) return;
@@ -11239,7 +11227,7 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
     function v35QuotaChipHtml(){
         const v=v35QuotaView();
         if(v.mode==='loading')return `<span class="q-chip" id="v35-quota-chip"><span class="minibar"><i style="width:0%"></i></span>확인 중</span>`;
-        if(v.mode==='anlas')return `<span class="q-chip" id="v35-quota-chip" title="Opus 등급이 아니라 V5 배터리는 적용되지 않아">💠 Anlas</span>`;
+        if(v.mode==='anlas')return `<span class="q-chip" id="v35-quota-chip" title="V5 배터리는 오푸스 구독에서만 쓸 수 있어">💠 안라스</span>`;
         if(v.mode==='unknown')return `<span class="q-chip" id="v35-quota-chip" title="구독 정보를 읽지 못했어. 생성은 그대로 돼.">🔋 확인 불가</span>`;
         const tone=v.status==='exhausted'?'dgr':(v.status==='low'?'warn':'');
         return `<span class="q-chip ${tone}" id="v35-quota-chip"><span class="minibar"><i class="${tone}" style="width:${v.percent}%"></i></span><b>${v.percent}%</b></span>`;
@@ -11261,10 +11249,10 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
 
     function v35CostSuffixHtml(){
         const c=v35EstimatedAnlas();
-        if(c.total<=0)return ` <span class="bsub">0 Anlas</span>`;
-        if(c.nowUsesBattery)return ` <span class="bsub">Anlas 시 예상 ${c.total}</span>`;
-        if(c.batteryUnknown)return ` <span class="bsub">Anlas 기준 예상 ${c.total}</span>`;
-        return ` <span class="bsub">예상 ${c.total} Anlas</span>`;
+        if(c.total<=0)return ` <span class="bsub">0 안라스</span>`;
+        if(c.nowUsesBattery)return ` <span class="bsub">안라스 사용 시 예상 ${c.total}</span>`;
+        if(c.batteryUnknown)return ` <span class="bsub">안라스 기준 예상 ${c.total}</span>`;
+        return ` <span class="bsub">예상 ${c.total} 안라스</span>`;
     }
 
     function v35GenerateToneClass(){
@@ -11274,7 +11262,7 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
 
     function v35GenerateLabelHtml(){
         const c=v35EstimatedAnlas(),b=v35PromptBudget();
-        const main=b.status==='over'?'✨ 그래도 생성':(c.needsAnlasNow&&c.family==='v5'?'✨ Anlas로 생성':'✨ 이미지 생성');
+        const main=b.status==='over'?'✨ 그래도 생성':(c.needsAnlasNow&&c.family==='v5'?'✨ 안라스로 생성':'✨ 이미지 생성');
         const extra=b.status==='over'?` · 프롬프트 약 ${b.used-b.limit} 토큰 초과`:'';
         return `<span class="bstack">${main}<span class="bsub">${escapeHtml(c.costLine)}${extra}</span></span>`;
     }
@@ -11304,15 +11292,15 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
         const height=Math.max(1,Number(cspV35Session?.generation?.height||1216));
         const steps=Math.max(1,Number(cspV35Session?.generation?.steps||28));
         const samples=Math.max(1,Number(cspV35Session?.generation?.nSamples||cspV35Session?.generation?.n_samples||1));
-        const costBadge=c.total<=0?'0 Anlas':`${c.total} Anlas`;
+        const costBadge=c.total<=0?'0 안라스':`${c.total} 안라스`;
         const costBadgeTone=c.total<=0?'o':(c.needsAnlasNow?'w':'o');
-        const costFoot=[`${width} × ${height}`,`${steps} steps`,samples>1?`${samples}장`:'1장',c.family==='v5'?'V5 예상가는 V4.5 기준의 1.5배':'V4.5 예상가'].join(' · ');
-        const costNote=[c.costLine,c.preciseExtra>0?`Precise Reference ${c.refCount}장 +${c.preciseExtra} Anlas`:'',c.baseGenerationFree?'Opus 무료 조건으로 기본 생성비는 0':''].filter(Boolean).join(' · ');
+        const costFoot=[`${width} × ${height}`,`${steps}단계`,samples>1?`${samples}장`:'1장',c.family==='v5'?'V5 예상가는 V4.5 기준의 1.5배':'V4.5 예상가'].join(' · ');
+        const costNote=[c.costLine,c.preciseExtra>0?`정밀 참고 이미지 ${c.refCount}장 +${c.preciseExtra} 안라스`:'',c.baseGenerationFree?'오푸스 구독의 무료 조건으로 기본 생성비는 0':''].filter(Boolean).join(' · ');
         const costCard=`<div class="card"><div class="hd">💠 예상 생성 비용<div class="grow"></div><span class="badge ${costBadgeTone}">${escapeHtml(costBadge)}</span></div><div class="gfoot">${escapeHtml(costFoot)}</div><div class="gfoot ${c.needsAnlasNow?'warn':''}">${escapeHtml(costNote)}</div></div>`;
         const refreshing = !!cspV35Session?.quotaRefreshing;
         const refreshButton = `<button type="button" class="btn" id="v35-quota-refresh" ${refreshing ? 'disabled' : ''}>${refreshing ? '잔량 확인 중…' : '배터리 잔량 새로고침'}</button>`;
         if(v.mode==='loading')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리</div><div class="gfoot">확인 중…</div></div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
-        if(v.mode==='anlas')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge">${escapeHtml(v.tier||'')}</span></div><div class="gfoot">Opus 등급이 아니라 V5 배터리는 적용되지 않아.</div></div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
+        if(v.mode==='anlas')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge">${escapeHtml(({opus:'오푸스',scroll:'스크롤',tablet:'태블릿',unknown:'등급 미확인'})[v.tier] || v.tier || '')}</span></div><div class="gfoot">V5 배터리는 오푸스 구독에서만 쓸 수 있어.</div></div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
         if(v.mode==='unknown')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge">확인 불가</span></div><div class="gfoot">구독 정보를 읽지 못했어. 생성은 그대로 돼.</div>${refreshButton}</div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
         const tone=v.status==='exhausted'?'dgr':(v.status==='low'?'warn':'ok');
         const foot=v.minutesPerPercent?`1%당 ${v.minutesPerPercent}분 회복${v.imagesPerDay?` · 하루 약 ${v.imagesPerDay}장`:''}`:'';
@@ -11370,7 +11358,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             pctEl.textContent = '';
         }
 
-        if (anlasEl) anlasEl.textContent = `Anlas ${formatV35CompactNumber(account?.total || 0)}`;
+        if (anlasEl) anlasEl.textContent = `안라스 ${formatV35CompactNumber(account?.total || 0)}`;
 
         const detail = [];
         if (isV5 && hasPercent) {
@@ -11380,7 +11368,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         } else if (isV5 && quota.status === 'not_applicable') {
             detail.push('현재 구독에서는 V5 무료 할당량이 적용되지 않음');
         }
-        detail.push(`잔여 Anlas ${Number(account?.total || 0).toLocaleString()}`);
+        detail.push(`잔여 안라스 ${Number(account?.total || 0).toLocaleString()}`);
         el.title = detail.join(' · ') + ' · 클릭해서 새로고침';
     }
 
@@ -11393,7 +11381,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             const pctEl = el.querySelector('.nai-usage-pct');
             const anlasEl = el.querySelector('.nai-usage-anlas');
             if (pctEl) pctEl.textContent = '미연결';
-            if (anlasEl) anlasEl.textContent = 'NAI 토큰 필요';
+            if (anlasEl) anlasEl.textContent = '노벨AI 인증 토큰 필요';
             el.title = '설정에서 NovelAI Persistent API Token을 입력해줘.';
             return;
         }
@@ -11414,7 +11402,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             const anlasEl = el.querySelector('.nai-usage-anlas');
             if (pctEl) pctEl.textContent = '오류';
             if (anlasEl) anlasEl.textContent = '계정 조회 실패';
-            el.title = `NAI 계정 조회 실패 · ${err?.message || err} · 클릭해서 다시 시도`;
+            el.title = `노벨AI 계정 조회 실패 · ${err?.message || err} · 클릭해서 다시 시도`;
         } finally {
             if (el.isConnected) delete el.dataset.loading;
         }
@@ -11497,7 +11485,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         if(prev&&prev!==slot&&prev.__v35Src===s.currentImageSrc){slot.replaceWith(prev);return}
         slot.__v35Src=s.currentImageSrc;slot.src=s.currentImageSrc;
     }
-    function renderV35Studio(){if(!cspV35Session)return;const s=cspV35Session,reused=reuseV35StudioRoot(s),keepFocus=reused?captureV35Focus(reused.app):null,scrollTop=reused?.app.querySelector('.studio')?.scrollTop,quickOffset=reused?.app.querySelector('.studio-quick')?.scrollLeft,prevImg=reused?reused.app.querySelector('#v35-main-img'):null,{root,app}=reused||mountV35();root.__v35Session=s;root.dataset.view='studio';const model=v35Model(),fam=getNaiModelCapability(model).family,uc=normalizeNaiUcPresetForModel(s.generation.ucPreset,model),subOpen=isV35SubtitleOpen(s);app.innerHTML=`<div class="v35-top"><div class="v35-brand">🎨 Scene Painter <small>스튜디오</small></div><div class="studio-quick"><select class="select" id="v35-q-model" style="width:175px">${buildNaiModelOptionsHtml(model)}</select><select class="select" id="v35-q-size" style="width:145px"><option value="portrait" ${s.generation.width==832&&s.generation.height==1216?'selected':''}>832 × 1216</option><option value="square" ${s.generation.width==1024&&s.generation.height==1024?'selected':''}>1024 × 1024</option><option value="landscape" ${s.generation.width==1216&&s.generation.height==832?'selected':''}>1216 × 832</option><option value="custom">직접 입력</option></select>${fam==='v5'?`<select class="select" id="v35-q-quality" style="width:130px"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>품질 · 없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>품질 · 라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>품질 · 표준</option></select>`:`<button class="btn" id="v35-q-quality-toggle">품질 태그 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<select class="select" id="v35-q-uc" style="width:160px">${buildNaiUcPresetOptionsHtml(uc,model)}</select><div class="grow"></div>${v35QuotaChipHtml()}${v35BudgetChipHtml()}${v35CostChipHtml()}</div><button class="btn ghost" id="v35-gallery-open">🖼 갤러리</button><button class="btn ghost" id="v35-settings-open">⚙ 설정</button><button class="iconbtn" id="v35-close">×</button></div><div class="studio ${s.tool?'panel':''}"><div class="rail"><button class="iconbtn ${s.tool==='scene'?'active':''}" data-tool="scene" title="장면">🎬</button><button class="iconbtn ${s.tool==='characters'?'active':''}" data-tool="characters" title="캐릭터">👥</button><button class="iconbtn ${s.tool==='context'?'active':''}" data-tool="context" title="장면 정보">🌐</button><div class="grow"></div><button class="iconbtn ${s.tool==='raw'?'active':''}" data-tool="raw" title="원문 / 디버그">⌘</button></div>${s.tool?'<aside class="context-panel" id="v35-tool-panel"></aside>':''}<main class="output"><div class="canvas-wrap"><div class="canvas" id="v35-canvas" style="--iw:${Number(s.generation.width)||832};--ih:${Number(s.generation.height)||1216}">${s.currentImageSrc?`<img id="v35-main-img">${subOpen?'<canvas id="v35-sub-canvas" class="sub-canvas" title="클릭해서 대사 입력"></canvas>':''}<div class="canvas-tools"><button class="iconbtn glass" id="v35-view">⛶</button><button class="iconbtn glass" id="v35-download">↓</button><button type="button" class="iconbtn glass" id="v35-delete-image" title="선택한 이미지 삭제" aria-label="선택한 이미지 삭제" ${s.currentHistoryIndex == null || !['idle','ready'].includes(s.status) ? 'disabled' : ''}>🗑</button></div>`:`<div class="canvas-empty"><strong>생성 준비 완료</strong>장면 분석이 끝났어.<br>프롬프트를 확인하고 생성해줘.</div>`}${s.positionMode?v35PositionOverlayHtml(s):''}${!['idle','ready'].includes(s.status)&&!s.error?`<div class="loading"><div class="loading-card"><div class="spinner"></div><strong>${escapeHtml(s.statusMessage||'처리 중…')}</strong></div></div>`:''}</div>${s.error?`<div style="position:absolute;left:24px;right:24px;bottom:24px;padding:12px;border:1px solid var(--danger);border-radius:12px;background:var(--sf);color:var(--danger)">${escapeHtml(s.error)}</div>`:''}</div>${subOpen?v35SubtitleDockHtml(s):`<div class="film"><div class="film-label">🎞 장면</div><div id="v35-film" style="display:flex;gap:6px;align-items:center"></div><div class="grow"></div><button class="btn ghost tiny" id="v35-film-all">전체 기록 보기 →</button></div>`}</main><aside class="inspector"><div class="inspector-tabs"><button class="tab ${s.inspector==='prompt'?'active':''}" data-inspector="prompt">✍ 프롬프트</button><button class="tab ${s.inspector==='generate'?'active':''}" data-inspector="generate">⚙ 생성</button></div><div class="inspector-body" id="v35-inspector"></div></aside></div><div class="bottom"><button class="btn" id="v35-comic-mode"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화</button><button class="btn" id="v35-reanalyze" ${s.markdown?'':'disabled title="원래 메시지가 현재 DOM에 없어서 재분석할 수 없어."'}>↻ 요청 재분석</button><button class="btn ${subOpen?'is-on':''}" id="v35-subtitle" ${s.currentImageSrc?'':'disabled'} title="이미지 하단에 영화 자막 넣기">💬 텍스트 편집</button><span class="help" id="v35-dirty">${s.promptDirty||s.negativeDirty||s.characterDirty?'● 프롬프트 수정됨':''}</span><div class="nai-usage" id="v35-nai-usage" title="클릭해서 NAI 할당량/Anlas 새로고침"><span class="nai-usage-label">${fam==='v5'?'V5 할당량':'NAI'}</span>${fam==='v5'?'<span class="nai-usage-track"><i class="nai-usage-fill"></i></span>':''}<b class="nai-usage-pct">…</b><span class="nai-usage-anlas">Anlas …</span></div><div class="grow"></div><button class="btn" id="v35-reroll" ${s.currentImageSrc?'':'disabled'}>🎲 같은 설정으로 리롤${v35CostSuffixHtml()}</button><button class="btn ${v35GenerateToneClass()}" id="v35-generate">${v35GenerateLabelHtml()}</button>${s.markdown ? '<button class="btn" id="v35-generate-batch" title="답변에서 다른 장면을 골라 최대 세 장 만들기" ' + (['idle','ready'].includes(s.status) ? '' : 'disabled') + '>여러 장 생성</button>' : ''}</div>`;placeV35MainImage(root,s,prevImg);bindV35Studio(root);renderV35ToolPanel(root);renderV35Inspector(root);renderV35Film(root);bindV35CanvasFit(root);bindV35Subtitle(root);restoreV35Focus(app,keepFocus);if(scrollTop)app.querySelector('.studio').scrollTop=scrollTop;if(quickOffset)app.querySelector('.studio-quick').scrollLeft=quickOffset;refreshV35NaiUsage(root);hydrateV35CurrentImageFromHistory(s)}
+    function renderV35Studio(){if(!cspV35Session)return;const s=cspV35Session,reused=reuseV35StudioRoot(s),keepFocus=reused?captureV35Focus(reused.app):null,scrollTop=reused?.app.querySelector('.studio')?.scrollTop,quickOffset=reused?.app.querySelector('.studio-quick')?.scrollLeft,prevImg=reused?reused.app.querySelector('#v35-main-img'):null,{root,app}=reused||mountV35();root.__v35Session=s;root.dataset.view='studio';const model=v35Model(),fam=getNaiModelCapability(model).family,uc=normalizeNaiUcPresetForModel(s.generation.ucPreset,model),subOpen=isV35SubtitleOpen(s);app.innerHTML=`<div class="v35-top"><div class="v35-brand">🎨 장면 삽화 <small>스튜디오</small></div><div class="studio-quick"><select class="select" id="v35-q-model" style="width:175px">${buildNaiModelOptionsHtml(model)}</select><select class="select" id="v35-q-size" style="width:145px"><option value="portrait" ${s.generation.width==832&&s.generation.height==1216?'selected':''}>832 × 1216</option><option value="square" ${s.generation.width==1024&&s.generation.height==1024?'selected':''}>1024 × 1024</option><option value="landscape" ${s.generation.width==1216&&s.generation.height==832?'selected':''}>1216 × 832</option><option value="custom">직접 입력</option></select>${fam==='v5'?`<select class="select" id="v35-q-quality" style="width:130px"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>품질 · 없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>품질 · 라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>품질 · 표준</option></select>`:`<button class="btn" id="v35-q-quality-toggle">품질 태그 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<select class="select" id="v35-q-uc" style="width:160px">${buildNaiUcPresetOptionsHtml(uc,model)}</select><div class="grow"></div>${v35QuotaChipHtml()}${v35BudgetChipHtml()}${v35CostChipHtml()}</div><button class="btn ghost" id="v35-gallery-open">🖼 갤러리</button><button class="btn ghost" id="v35-settings-open">⚙ 설정</button><button class="iconbtn" id="v35-close">×</button></div><div class="studio ${s.tool?'panel':''}"><div class="rail"><button class="iconbtn ${s.tool==='scene'?'active':''}" data-tool="scene" title="장면">🎬</button><button class="iconbtn ${s.tool==='characters'?'active':''}" data-tool="characters" title="캐릭터">👥</button><button class="iconbtn ${s.tool==='context'?'active':''}" data-tool="context" title="장면 정보">🌐</button><div class="grow"></div><button class="iconbtn ${s.tool==='raw'?'active':''}" data-tool="raw" title="원문 / 디버그">⌘</button></div>${s.tool?'<aside class="context-panel" id="v35-tool-panel"></aside>':''}<main class="output"><div class="canvas-wrap"><div class="canvas" id="v35-canvas" style="--iw:${Number(s.generation.width)||832};--ih:${Number(s.generation.height)||1216}">${s.currentImageSrc?`<img id="v35-main-img">${subOpen?'<canvas id="v35-sub-canvas" class="sub-canvas" title="클릭해서 대사 입력"></canvas>':''}<div class="canvas-tools"><button class="iconbtn glass" id="v35-view">⛶</button><button class="iconbtn glass" id="v35-download">↓</button><button type="button" class="iconbtn glass" id="v35-delete-image" title="선택한 이미지 삭제" aria-label="선택한 이미지 삭제" ${s.currentHistoryIndex == null || !['idle','ready'].includes(s.status) ? 'disabled' : ''}>🗑</button></div>`:`<div class="canvas-empty"><strong>생성 준비 완료</strong>장면 분석이 끝났어.<br>프롬프트를 확인하고 생성해줘.</div>`}${s.positionMode?v35PositionOverlayHtml(s):''}${!['idle','ready'].includes(s.status)&&!s.error?`<div class="loading"><div class="loading-card"><div class="spinner"></div><strong>${escapeHtml(s.statusMessage||'처리 중…')}</strong></div></div>`:''}</div>${s.error?`<div style="position:absolute;left:24px;right:24px;bottom:24px;padding:12px;border:1px solid var(--danger);border-radius:12px;background:var(--sf);color:var(--danger)">${escapeHtml(s.error)}</div>`:''}</div>${subOpen?v35SubtitleDockHtml(s):`<div class="film"><div class="film-label">🎞 장면</div><div id="v35-film" style="display:flex;gap:6px;align-items:center"></div><div class="grow"></div><button class="btn ghost tiny" id="v35-film-all">전체 기록 보기 →</button></div>`}</main><aside class="inspector"><div class="inspector-tabs"><button class="tab ${s.inspector==='prompt'?'active':''}" data-inspector="prompt">✍ 프롬프트</button><button class="tab ${s.inspector==='generate'?'active':''}" data-inspector="generate">⚙ 생성</button></div><div class="inspector-body" id="v35-inspector"></div></aside></div><div class="bottom"><button class="btn" id="v35-comic-mode"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화</button><button class="btn" id="v35-reanalyze" ${s.markdown?'':'disabled title="화면에 원래 메시지가 없어서 다시 분석할 수 없어."'}>↻ 요청 재분석</button><button class="btn ${subOpen?'is-on':''}" id="v35-subtitle" ${s.currentImageSrc?'':'disabled'} title="이미지 하단에 영화 자막 넣기">💬 텍스트 편집</button><span class="help" id="v35-dirty">${s.promptDirty||s.negativeDirty||s.characterDirty?'● 프롬프트 수정됨':''}</span><div class="nai-usage" id="v35-nai-usage" title="클릭해서 노벨AI 할당량/안라스 새로고침"><span class="nai-usage-label">${fam==='v5'?'V5 할당량':'NAI'}</span>${fam==='v5'?'<span class="nai-usage-track"><i class="nai-usage-fill"></i></span>':''}<b class="nai-usage-pct">…</b><span class="nai-usage-anlas">안라스 …</span></div><div class="grow"></div><button class="btn" id="v35-reroll" ${s.currentImageSrc?'':'disabled'}>🎲 같은 설정으로 리롤${v35CostSuffixHtml()}</button><button class="btn ${v35GenerateToneClass()}" id="v35-generate">${v35GenerateLabelHtml()}</button>${s.markdown ? '<button class="btn" id="v35-generate-batch" title="답변에서 다른 장면을 골라 최대 세 장 만들기" ' + (['idle','ready'].includes(s.status) ? '' : 'disabled') + '>여러 장 생성</button>' : ''}</div>`;placeV35MainImage(root,s,prevImg);bindV35Studio(root);renderV35ToolPanel(root);renderV35Inspector(root);renderV35Film(root);bindV35CanvasFit(root);bindV35Subtitle(root);restoreV35Focus(app,keepFocus);if(scrollTop)app.querySelector('.studio').scrollTop=scrollTop;if(quickOffset)app.querySelector('.studio-quick').scrollLeft=quickOffset;refreshV35NaiUsage(root);hydrateV35CurrentImageFromHistory(s)}
     function renderV35ToolPanel(root){
         const p=root.querySelector('#v35-tool-panel'),s=cspV35Session;
         if(!p||!s.tool)return;
@@ -11530,7 +11518,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             <div class="section"><div class="section-title">🧭 해석된 장면</div>${rows.length?rows.map(r=>`<div style="display:grid;grid-template-columns:22px 1fr auto;gap:8px;padding:8px 0;border-bottom:1px solid var(--line2)"><div>${r.ic}</div><div>${escapeHtml(r.v)}</div><span class="badge ${['RECENT','TARGET'].includes(r.src)?'accent':''}">${escapeHtml(v35SourceLabel(r.src))}</span></div>`).join(''):'<div class="help">표시할 장면 정보 없음</div>'}</div>
             <div class="section"><div class="section-title">🧩 추가 설정</div><div class="help">세계관 기본 설정 ${s.room.visualContext?.worldProfile?.enabled!==false?'사용':'사용 안 함'}</div><div class="help">적용된 시각 설정 ${visualSettingCount}건</div><div class="help">현재 상태는 최신 장면의 물리 상태만 보조로 참고해.</div></div>`;
         }else{
-            p.innerHTML=`<div class="panel-head"><h3>⌘ 원본 정보 / 디버그</h3><button class="iconbtn" style="margin-left:auto" data-close-tool>×</button></div><div class="field"><label>ScenePlan 원본</label><textarea class="ta editor" readonly>${escapeHtml(JSON.stringify(plan,null,2))}</textarea></div>`;
+            p.innerHTML=`<div class="panel-head"><h3>⌘ 원본 정보 / 디버그</h3><button class="iconbtn" style="margin-left:auto" data-close-tool>×</button></div><div class="field"><label>장면 계획 원본</label><textarea class="ta editor" readonly>${escapeHtml(JSON.stringify(plan,null,2))}</textarea></div>`;
         }
         bindV35ToolPanel(p);v35AugmentCharactersPanel(p);
     }
@@ -11543,9 +11531,26 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         return `<div class="chipview">${head}${rest}</div>`;
     }
 
-    function renderV35Inspector(root){const b=root.querySelector('#v35-inspector'),s=cspV35Session;if(!b)return;const ps=s.promptState||{},chars=ps.charPrompts||[],storedReferenceCount=getStoredReferenceCount(chars);if(s.inspector==='prompt'){b.innerHTML=`<div class="prompt-block"><div class="prompt-head"><b>장면 프롬프트</b><div class="grow"></div><button class="btn ghost tiny" data-edit="scene">편집</button></div>${s.__edit==='scene'?`<textarea class="ta editor" id="v35-prompt-edit">${escapeHtml(ps.finalPrompt||'')}</textarea>`:`${v35ChipsHtml(ps.finalPrompt,'scene',8)}`}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>캐릭터</b><span class="badge accent">${chars.length}</span></div>${chars.map((c,i)=>`<button class="rowitem" data-edit-char="${i}"><span class="main"><span class="name">${escapeHtml(c.name||`Character ${i+1}`)}</span>${s.__charEdit===i?'':`<span class="meta">${escapeHtml((c.prompt||'').split(',').slice(0,6).join(', '))}</span>`}</span><span>›</span></button>`).join('')}${Number.isInteger(s.__charEdit)&&chars[s.__charEdit]?`<div class="section"><div class="field"><label>${escapeHtml(chars[s.__charEdit].name||'Character')} Prompt</label><textarea class="ta editor" id="v35-char-prompt">${escapeHtml(chars[s.__charEdit].prompt||'')}</textarea></div>${String(chars[s.__charEdit].uc||'').trim()?`<div class="field"><label>개별 UC</label><textarea class="ta compact" id="v35-char-uc">${escapeHtml(chars[s.__charEdit].uc)}</textarea></div>`:`<details class="slotfold"><summary class="slotline">개별 UC · 없음<span class="grow"></span><span class="badge">＋ 추가</span></summary><textarea class="ta compact" id="v35-char-uc" placeholder="이 캐릭터에만 적용할 네거티브"></textarea></details>`}</div>`:''}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>네거티브</b><div class="grow"></div><span class="badge">${escapeHtml(getNaiUcPresetLabel(s.generation.ucPreset,v35Model()).replace(' UC',''))}</span><button class="btn ghost tiny" data-edit="negative">편집</button></div>${s.__edit==='negative'?`<textarea class="ta editor" id="v35-neg-edit">${escapeHtml(ps.finalNegative||'')}</textarea>`:`${ps.finalNegative?v35ChipsHtml(ps.finalNegative,'negative',6):`<div class="prompt-preview">직접 UC 없음 · preset만 적용</div>`}`}${v35PromptGaugeHtml()}</div>${isNaiV5Model(v35Model())?`${(()=>{const cap=s.plan.render?.caption||s.plan.composition?.caption||'';return cap?`<div class="prompt-block"><div class="prompt-head"><b>V5 캡션</b></div><div class="prompt-preview">${escapeHtml(cap)}</div></div>`:`<div class="prompt-block"><div class="slotline is-static">V5 캡션 · 없음</div></div>`})()}`:''}`}else{const m=v35Model(),fam=getNaiModelCapability(m).family;b.innerHTML=`<div id="v35-generate-summary">${v35GenerateInspectorSummaryHtml()}</div><div class="gfoot" id="v35-quota-refresh-status" role="status">${escapeHtml(s.quotaRefreshStatus||'')}</div><details class="generation-settings" ${s.generationSettingsOpen!==false?'open':''}><summary class="section-title">⚙ 생성 설정</summary><div class="section"><div class="field"><label for="v35-g-model">모델</label><select class="select" id="v35-g-model">${buildNaiModelOptionsHtml(m)}</select>${!supportsNaiPreciseReference(m)&&storedReferenceCount?`<span class="help">레퍼런스 ${storedReferenceCount}개 저장됨 · V5 미지원</span>`:''}</div><div class="grid2"><div class="field"><label>너비</label><input class="input" id="v35-g-width" type="number" value="${Number(s.generation.width)||832}"></div><div class="field"><label>높이</label><input class="input" id="v35-g-height" type="number" value="${Number(s.generation.height)||1216}"></div></div>${fam==='v5'?`<div class="field"><label>품질</label><select class="select" id="v35-g-quality"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>표준</option></select></div>`:`<button class="btn" id="v35-g-quality-toggle">품질 태그 추가 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<div class="field"><label>UC 프리셋</label><select class="select" id="v35-g-uc">${buildNaiUcPresetOptionsHtml(s.generation.ucPreset,m)}</select></div><div class="field"><label>시드</label><input class="input mono" id="v35-g-seed" value="${escapeHtml(s.generation.seed||'')}" placeholder="랜덤"></div></div><div class="section"><button class="btn ghost" id="v35-advanced" style="justify-content:flex-start">고급 설정 <span class="grow"></span><span class="help">${Number(s.generation.steps)||28} 스텝 · ${escapeHtml(s.generation.sampler||'')}</span> ${s.advanced?'⌄':'›'}</button>${s.advanced?`<div class="grid2"><div class="field"><label>스텝</label><input class="input" id="v35-g-steps" type="number" value="${Number(s.generation.steps)||28}"></div><div class="field"><label>가이던스</label><input class="input" id="v35-g-scale" type="number" step="0.1" value="${Number(s.generation.scale)||5}"></div></div><div class="field"><label>샘플러</label><select class="select" id="v35-g-sampler">${v35SamplerOptions(s.generation.sampler)}</select></div><div class="field"><label>노이즈 스케줄</label><select class="select" id="v35-g-noise">${v35NoiseOptions(s.generation.noiseSchedule)}</select></div><div class="field"><label>가이던스 리스케일</label><input class="input" id="v35-g-rescale" type="number" step="0.02" value="${Number(s.generation.guidanceRescale)||0}"></div>`:''}</div></details>`}v35InjectPromptTools(b);bindV35Inspector(b)}
-    function v35SamplerOptions(cur){const vals=['k_euler_ancestral','k_euler','k_dpmpp_2s_ancestral','k_dpmpp_2m','k_dpmpp_sde','ddim_v3'];cur=String(cur||'k_euler_ancestral');if(!vals.includes(cur))vals.unshift(cur);return vals.map(v=>`<option value="${escapeHtml(v)}" ${v===cur?'selected':''}>${escapeHtml(v)}</option>`).join('')}
-    function v35NoiseOptions(cur){const vals=['karras','native','exponential','polyexponential'];cur=String(cur||'karras');if(!vals.includes(cur))vals.unshift(cur);return vals.map(v=>`<option value="${escapeHtml(v)}" ${v===cur?'selected':''}>${escapeHtml(v)}</option>`).join('')}
+    function renderV35Inspector(root){const b=root.querySelector('#v35-inspector'),s=cspV35Session;if(!b)return;const ps=s.promptState||{},chars=ps.charPrompts||[],storedReferenceCount=getStoredReferenceCount(chars);if(s.inspector==='prompt'){b.innerHTML=`<div class="prompt-block"><div class="prompt-head"><b>장면 프롬프트</b><div class="grow"></div><button class="btn ghost tiny" data-edit="scene">편집</button></div>${s.__edit==='scene'?`<textarea class="ta editor" id="v35-prompt-edit">${escapeHtml(ps.finalPrompt||'')}</textarea>`:`${v35ChipsHtml(ps.finalPrompt,'scene',8)}`}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>캐릭터</b><span class="badge accent">${chars.length}</span></div>${chars.map((c,i)=>`<button class="rowitem" data-edit-char="${i}"><span class="main"><span class="name">${escapeHtml(c.name||`캐릭터 ${i+1}`)}</span>${s.__charEdit===i?'':`<span class="meta">${escapeHtml((c.prompt||'').split(',').slice(0,6).join(', '))}</span>`}</span><span>›</span></button>`).join('')}${Number.isInteger(s.__charEdit)&&chars[s.__charEdit]?`<div class="section"><div class="field"><label>${escapeHtml(chars[s.__charEdit].name||'캐릭터')} 프롬프트</label><textarea class="ta editor" id="v35-char-prompt">${escapeHtml(chars[s.__charEdit].prompt||'')}</textarea></div>${String(chars[s.__charEdit].uc||'').trim()?`<div class="field"><label>개별 제외 태그</label><textarea class="ta compact" id="v35-char-uc">${escapeHtml(chars[s.__charEdit].uc)}</textarea></div>`:`<details class="slotfold"><summary class="slotline">개별 제외 태그 · 없음<span class="grow"></span><span class="badge">＋ 추가</span></summary><textarea class="ta compact" id="v35-char-uc" placeholder="이 캐릭터에만 적용할 네거티브"></textarea></details>`}</div>`:''}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>네거티브</b><div class="grow"></div><span class="badge">${escapeHtml(getNaiUcPresetLabel(s.generation.ucPreset,v35Model()))}</span><button class="btn ghost tiny" data-edit="negative">편집</button></div>${s.__edit==='negative'?`<textarea class="ta editor" id="v35-neg-edit">${escapeHtml(ps.finalNegative||'')}</textarea>`:`${ps.finalNegative?v35ChipsHtml(ps.finalNegative,'negative',6):`<div class="prompt-preview">직접 입력한 제외 태그 없음 · 프리셋만 적용</div>`}`}${v35PromptGaugeHtml()}</div>${isNaiV5Model(v35Model())?`${(()=>{const cap=s.plan.render?.caption||s.plan.composition?.caption||'';return cap?`<div class="prompt-block"><div class="prompt-head"><b>V5 캡션</b></div><div class="prompt-preview">${escapeHtml(cap)}</div></div>`:`<div class="prompt-block"><div class="slotline is-static">V5 캡션 · 없음</div></div>`})()}`:''}`}else{const m=v35Model(),fam=getNaiModelCapability(m).family;b.innerHTML=`<div id="v35-generate-summary">${v35GenerateInspectorSummaryHtml()}</div><div class="gfoot" id="v35-quota-refresh-status" role="status">${escapeHtml(s.quotaRefreshStatus||'')}</div><details class="generation-settings" ${s.generationSettingsOpen!==false?'open':''}><summary class="section-title">⚙ 생성 설정</summary><div class="section"><div class="field"><label for="v35-g-model">모델</label><select class="select" id="v35-g-model">${buildNaiModelOptionsHtml(m)}</select>${!supportsNaiPreciseReference(m)&&storedReferenceCount?`<span class="help">레퍼런스 ${storedReferenceCount}개 저장됨 · V5 미지원</span>`:''}</div><div class="grid2"><div class="field"><label>너비</label><input class="input" id="v35-g-width" type="number" value="${Number(s.generation.width)||832}"></div><div class="field"><label>높이</label><input class="input" id="v35-g-height" type="number" value="${Number(s.generation.height)||1216}"></div></div>${fam==='v5'?`<div class="field"><label>품질</label><select class="select" id="v35-g-quality"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>표준</option></select></div>`:`<button class="btn" id="v35-g-quality-toggle">품질 태그 추가 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<div class="field"><label>제외 태그 프리셋</label><select class="select" id="v35-g-uc">${buildNaiUcPresetOptionsHtml(s.generation.ucPreset,m)}</select></div><div class="field"><label>시드</label><input class="input mono" id="v35-g-seed" value="${escapeHtml(s.generation.seed||'')}" placeholder="랜덤"></div></div><div class="section"><button class="btn ghost" id="v35-advanced" style="justify-content:flex-start">고급 설정 <span class="grow"></span><span class="help">${Number(s.generation.steps)||28}단계 · ${escapeHtml(V35_SAMPLER_LABELS[s.generation.sampler] || s.generation.sampler || '')}</span> ${s.advanced?'⌄':'›'}</button>${s.advanced?`<div class="grid2"><div class="field"><label>생성 단계 수</label><input class="input" id="v35-g-steps" type="number" value="${Number(s.generation.steps)||28}"></div><div class="field"><label>프롬프트 반영 강도</label><input class="input" id="v35-g-scale" type="number" step="0.1" value="${Number(s.generation.scale)||5}"></div></div><div class="field"><label>이미지 생성 방식</label><select class="select" id="v35-g-sampler">${v35SamplerOptions(s.generation.sampler)}</select></div><div class="field"><label>노이즈 조절 방식</label><select class="select" id="v35-g-noise">${v35NoiseOptions(s.generation.noiseSchedule)}</select></div><div class="field"><label>반영 강도 보정</label><input class="input" id="v35-g-rescale" type="number" step="0.02" value="${Number(s.generation.guidanceRescale)||0}"></div>`:''}</div></details>`}v35InjectPromptTools(b);bindV35Inspector(b)}
+    const V35_SAMPLER_LABELS = Object.freeze({
+        k_euler_ancestral: '오일러 앤세스트럴', k_euler: '오일러',
+        k_dpmpp_2s_ancestral: '디피엠++ 2S 앤세스트럴', k_dpmpp_2m: '디피엠++ 2M',
+        k_dpmpp_sde: '디피엠++ 확률 미분 방식', ddim_v3: '디딤 3'
+    });
+    const V35_NOISE_LABELS = Object.freeze({
+        karras: '카라스 방식', native: '모델 기본 방식', exponential: '지수 방식', polyexponential: '다항 지수 방식'
+    });
+    function v35SamplingOptions(labels, current) {
+        const values = Object.keys(labels);
+        const selected = String(current || values[0]);
+        if (!values.includes(selected)) values.unshift(selected);
+        return values.map(value => {
+            const label = Object.hasOwn(labels, value) ? labels[value] : value;
+            return `<option value="${escapeHtml(value)}" ${value === selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        }).join('');
+    }
+    function v35SamplerOptions(current) { return v35SamplingOptions(V35_SAMPLER_LABELS, current); }
+    function v35NoiseOptions(current) { return v35SamplingOptions(V35_NOISE_LABELS, current); }
     // ── 갤러리 썸네일 캐시 (v5.3.0) ──────────────────────────────────────
     // 원본 data URL(장당 1~2MB)을 그리드 <img>에 그대로 넣으면 26장만으로도 DOM에 55MB의 문자열이 쌓이고
     // 힙이 2배로 뛰었다(실측 60→140MB, 123ms 롱태스크). 360px WebP 썸네일을 meta 저장소에 캐시하고,
@@ -11578,7 +11583,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
                 : Object.assign(document.createElement('canvas'), { width, height });
             canvas.getContext('2d').drawImage(bitmap, 0, 0, width, height);
             if (canvas.convertToBlob) return await canvas.convertToBlob({ type: 'image/webp', quality: 0.82 });
-            return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('thumbnail encode failed')), 'image/webp', 0.82));
+            return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('미리보기 이미지 변환 실패')), 'image/webp', 0.82));
         } finally {
             bitmap.close?.();
         }
@@ -12049,7 +12054,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         s.error='';s.status='prompting';s.statusMessage='프롬프트 구성 중…';renderCurrent();
         try{
             const req=v35PromptRequest();
-            if(!req.finalNegative&&!confirm('현재 Negative / UC가 비어 있어요. 그대로 생성할까요?')){s.status='idle';renderCurrent();return}
+            if(!req.finalNegative&&!confirm('현재 제외 태그가 비어 있어요. 그대로 생성할까요?')){s.status='idle';renderCurrent();return}
             s.status='generating';s.statusMessage='NovelAI 이미지 생성 중…';renderCurrent();
             const naiSettings={...s.generation,model:v35Model()};
             if(reroll)naiSettings.seed=cspFreshRerollSeed(naiSettings.seed);
@@ -12086,7 +12091,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         }catch(err){
             console.error('[CSP] generation failed',err);
             s.status='idle';s.statusMessage='';s.error='생성 실패 · '+(err?.message||err);renderCurrent();
-            v35Toast('NAI 생성 실패: '+(err?.message||err),'error',0);
+            v35Toast('노벨AI 생성 실패: '+(err?.message||err),'error',0);
         }
     }
     function showV35RefineRequestDialog({ focusIndex = 0, initialValue = '' } = {}) {
@@ -12105,7 +12110,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 <div class="refine-head"><b id="v35-refine-title">↻ 요청 재분석</b><div class="grow"></div><button class="iconbtn" id="v35-refine-close">×</button></div>
                 <div class="refine-body">
                     <div class="help">현재 장면 분석 결과를 기본안으로 유지하고, 아래 요청과 관련된 부분만 다시 분석해.</div>
-                    <div class="refine-context"><span class="badge accent">기준 문단 ${Number(focusIndex) + 1}</span><span class="help">현재 ScenePlan + 현재 턴 + 최근 대화 + 장면 설정을 함께 참고</span></div>
+                    <div class="refine-context"><span class="badge accent">기준 문단 ${Number(focusIndex) + 1}</span><span class="help">현재 장면 계획, 이번 답변, 최근 대화와 장면 설정을 함께 참고</span></div>
                     <div class="field"><label>추가 요청</label><textarea class="ta default" id="v35-refine-text" maxlength="600" placeholder="예: 상반신 위주로 바꾸고, 정면 시선을 유지해줘. 배경은 현재 장소 그대로.">${escapeHtml(value)}</textarea><div class="help">요청하지 않은 인물·배경·시간·구도는 가능한 그대로 유지해.</div></div>
                 </div>
                 <div class="refine-actions"><span class="help" id="v35-refine-count">0 / 600</span><div class="grow"></div><button class="btn" id="v35-refine-cancel">취소</button><button class="btn primary connection-test" id="v35-refine-submit">요청 재분석</button></div>
@@ -12201,7 +12206,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         }
     }
 
-    function openV35Gallery(){const{root,app}=mountV35('gallery');root.dataset.view='gallery';const ui=getV35UiState().gallery;app.innerHTML=`<div class="v35-top">${cspV35Session?'<button class="btn ghost" id="v35-g-back">← Studio</button>':''}<div class="v35-brand">🖼 Gallery</div><div class="grow"></div><button class="btn ghost" id="v35-g-settings">⚙ 설정</button><button class="iconbtn" id="v35-g-close">×</button></div><div class="gallery-body"><div class="gallery-toolbar"><input class="input" id="v35-g-search" style="width:280px" placeholder="장면 제목 / 캐릭터 / message id 검색" value="${escapeHtml(ui.query||'')}"><select class="select" id="v35-g-sort" style="width:130px"><option value="newest" ${ui.sort==='newest'?'selected':''}>최신순</option><option value="oldest" ${ui.sort==='oldest'?'selected':''}>오래된순</option></select><div class="grow"></div><span class="help" id="v35-g-count"></span></div><div class="gallery-grid" id="v35-g-grid"></div></div>`;root.querySelector('#v35-g-close')?.addEventListener('click',()=>{closeV35();cspV35Session=null});root.querySelector('#v35-g-back')?.addEventListener('click',()=>renderV35Studio());root.querySelector('#v35-g-settings')?.addEventListener('click',()=>openV35Settings('storage'));{const searchInput=root.querySelector('#v35-g-search');let lastQuery=String(searchInput?.value??'');searchInput?.addEventListener('input',e=>{const v=String(e.target.value);if(v===lastQuery)return;lastQuery=v;patchV35Ui('gallery',{query:e.target.value});renderV35Gallery(root)})}root.querySelector('#v35-g-sort')?.addEventListener('change',e=>{patchV35Ui('gallery',{sort:e.target.value});renderV35Gallery(root)});renderV35Gallery(root)}
+    function openV35Gallery(){const{root,app}=mountV35('gallery');root.dataset.view='gallery';const ui=getV35UiState().gallery;app.innerHTML=`<div class="v35-top">${cspV35Session?'<button class="btn ghost" id="v35-g-back">← 스튜디오</button>':''}<div class="v35-brand">🖼 갤러리</div><div class="grow"></div><button class="btn ghost" id="v35-g-settings">⚙ 설정</button><button class="iconbtn" id="v35-g-close">×</button></div><div class="gallery-body"><div class="gallery-toolbar"><input class="input" id="v35-g-search" style="width:280px" placeholder="장면 제목 / 캐릭터 / 메시지 번호 검색" value="${escapeHtml(ui.query||'')}"><select class="select" id="v35-g-sort" style="width:130px"><option value="newest" ${ui.sort==='newest'?'selected':''}>최신순</option><option value="oldest" ${ui.sort==='oldest'?'selected':''}>오래된순</option></select><div class="grow"></div><span class="help" id="v35-g-count"></span></div><div class="gallery-grid" id="v35-g-grid"></div></div>`;root.querySelector('#v35-g-close')?.addEventListener('click',()=>{closeV35();cspV35Session=null});root.querySelector('#v35-g-back')?.addEventListener('click',()=>renderV35Studio());root.querySelector('#v35-g-settings')?.addEventListener('click',()=>openV35Settings('storage'));{const searchInput=root.querySelector('#v35-g-search');let lastQuery=String(searchInput?.value??'');searchInput?.addEventListener('input',e=>{const v=String(e.target.value);if(v===lastQuery)return;lastQuery=v;patchV35Ui('gallery',{query:e.target.value});renderV35Gallery(root)})}root.querySelector('#v35-g-sort')?.addEventListener('change',e=>{patchV35Ui('gallery',{sort:e.target.value});renderV35Gallery(root)});renderV35Gallery(root)}
     async function renderV35Gallery(root){
         const grid=root.querySelector('#v35-g-grid'),count=root.querySelector('#v35-g-count'),ui=getV35UiState().gallery,q=String(ui.query||'').trim().toLowerCase();
         let items=v35GalleryItems();
@@ -12332,12 +12337,12 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         if(standalone)cspV35Root.classList.add('viewer-standalone');
         cspV35Root.querySelector('.viewer')?.remove();
         const state={scale:1,x:0,y:0,drag:false,sx:0,sy:0,standalone};cspV35Viewer=state;
-        const v=document.createElement('div');v.className='viewer';v.innerHTML=`<div class="viewer-panel"><div class="v35-top"><div class="v35-brand">${escapeHtml(title)}</div><button class="iconbtn viewer-zoom" type="button" data-zoom="-0.25" aria-label="축소">−</button><span class="badge" id="v35-v-scale">100%</span><button class="iconbtn viewer-zoom" type="button" data-zoom="0.25" aria-label="확대">+</button><div class="grow"></div><button class="btn ghost" id="v35-v-download">다운로드</button>${item?'<button class="btn" id="v35-v-studio">🎨 스튜디오에서 열기</button>':''}<button class="iconbtn" id="v35-v-close">×</button></div><div class="viewer-main"><img class="viewer-img" id="v35-v-img" src="${escapeHtml(src)}"></div><div class="viewer-footer"><span class="help">${escapeHtml(item?.model||'')}</span>${item?.seed?`<span class="help mono" id="v35-v-seed" title="클릭해서 복사">seed ${escapeHtml(String(item.seed))}</span>`:''}<div class="grow"></div><span class="help">휠 확대 · 드래그 이동 · ESC 닫기</span></div></div>`;cspV35Root.appendChild(v);
+        const v=document.createElement('div');v.className='viewer';v.innerHTML=`<div class="viewer-panel"><div class="v35-top"><div class="v35-brand">${escapeHtml(title)}</div><button class="iconbtn viewer-zoom" type="button" data-zoom="-0.25" aria-label="축소">−</button><span class="badge" id="v35-v-scale">100%</span><button class="iconbtn viewer-zoom" type="button" data-zoom="0.25" aria-label="확대">+</button><div class="grow"></div><button class="btn ghost" id="v35-v-download">다운로드</button>${item?'<button class="btn" id="v35-v-studio">🎨 스튜디오에서 열기</button>':''}<button class="iconbtn" id="v35-v-close">×</button></div><div class="viewer-main"><img class="viewer-img" id="v35-v-img" src="${escapeHtml(src)}"></div><div class="viewer-footer"><span class="help">${escapeHtml(item?.model||'')}</span>${item?.seed?`<span class="help mono" id="v35-v-seed" title="클릭해서 복사">시드 ${escapeHtml(String(item.seed))}</span>`:''}<div class="grow"></div><span class="help">휠로 확대 · 끌어서 이동 · Esc 키로 닫기</span></div></div>`;cspV35Root.appendChild(v);
         const closeViewer=()=>{if(standalone){closeV35()}else{v.remove();cspV35Root?.classList.remove('viewer-active','viewer-standalone');cspV35Viewer=null}};
         const img=v.querySelector('#v35-v-img'),apply=()=>{img.style.transform=`translate(${state.x}px,${state.y}px) scale(${state.scale})`;v.querySelector('#v35-v-scale').textContent=`${Math.round(state.scale*100)}%`};
         v.querySelector('#v35-v-close').onclick=closeViewer;v.querySelector('#v35-v-download').onclick=()=>v35다운로드(src,title);v.querySelector('#v35-v-studio')?.addEventListener('click',()=>openV35StudioFromRecord(item.messageKey,item.index));
         v.addEventListener('mousedown',e=>{if(!e.target.closest('.viewer-panel'))closeViewer()});
-        v.querySelector('#v35-v-seed')?.addEventListener('click',ev=>{const el=ev.currentTarget;navigator.clipboard?.writeText(String(item.seed));el.textContent='복사됨';setTimeout(()=>{if(el.isConnected)el.textContent=`seed ${item.seed}`},1400)});
+        v.querySelector('#v35-v-seed')?.addEventListener('click',ev=>{const el=ev.currentTarget;navigator.clipboard?.writeText(String(item.seed));el.textContent='복사됨';setTimeout(()=>{if(el.isConnected)el.textContent=`시드 ${item.seed}`},1400)});
         const main=v.querySelector('.viewer-main');
         img.draggable=false;
         img.addEventListener('dragstart',e=>e.preventDefault());
@@ -12354,7 +12359,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const endDrag=e=>{if(!state.drag)return;state.drag=false;main.classList.remove('is-dragging');try{if(e?.pointerId!=null&&main.hasPointerCapture?.(e.pointerId))main.releasePointerCapture(e.pointerId)}catch(_){}};
         main.addEventListener('pointerup',endDrag);main.addEventListener('pointercancel',endDrag);main.addEventListener('lostpointercapture',()=>{state.drag=false;main.classList.remove('is-dragging')})
     }
-    function openV35Settings(page=''){if(page)patchV35Ui('settings',{page});const cur=getV35UiState().settings.page||'connection',{root,app}=mountV35('settings');root.dataset.view='settings';const pages=[['connection','🔌 연결'],['characters','🎭 캐릭터'],['world','🌍 세계관 & 설정'],['generation','🎨 생성'],['storage','💾 저장'],['advanced','🛠 고급']];app.innerHTML=`<div class="v35-top"><div class="v35-brand">⚙ Scene Painter</div><span class="badge" id="v35-settings-version">v${CSP_VERSION}</span><div class="grow"></div><span class="help" id="v35-save-state">저장됨</span><button class="iconbtn" id="v35-s-close">×</button></div><div class="settings-body"><nav class="settings-nav">${pages.map(([id,l])=>`<button class="navbtn ${cur===id?'active':''}" data-spage="${id}">${l}</button>`).join('')}<div class="grow"></div></nav><main class="settings-content"><div class="settings-page" id="v35-settings-page"></div></main></div>`;root.querySelector('#v35-s-close').onclick=()=>cspV35Session?renderV35Studio():closeV35();root.querySelectorAll('[data-spage]').forEach(b=>b.addEventListener('click',()=>{patchV35Ui('settings',{page:b.dataset.spage});openV35Settings()}));renderV35SettingsPage(root,cur)}
+    function openV35Settings(page=''){if(page)patchV35Ui('settings',{page});const cur=getV35UiState().settings.page||'connection',{root,app}=mountV35('settings');root.dataset.view='settings';const pages=[['connection','🔌 연결'],['characters','🎭 캐릭터'],['world','🌍 세계관 & 설정'],['generation','🎨 생성'],['storage','💾 저장'],['advanced','🛠 고급']];app.innerHTML=`<div class="v35-top"><div class="v35-brand">⚙ 장면 삽화</div><span class="badge" id="v35-settings-version">v${CSP_VERSION}</span><div class="grow"></div><span class="help" id="v35-save-state">저장됨</span><button class="iconbtn" id="v35-s-close">×</button></div><div class="settings-body"><nav class="settings-nav">${pages.map(([id,l])=>`<button class="navbtn ${cur===id?'active':''}" data-spage="${id}">${l}</button>`).join('')}<div class="grow"></div></nav><main class="settings-content"><div class="settings-page" id="v35-settings-page"></div></main></div>`;root.querySelector('#v35-s-close').onclick=()=>cspV35Session?renderV35Studio():closeV35();root.querySelectorAll('[data-spage]').forEach(b=>b.addEventListener('click',()=>{patchV35Ui('settings',{page:b.dataset.spage});openV35Settings()}));renderV35SettingsPage(root,cur)}
     function v35Saved(text='저장됨 · 방금'){const e=cspV35Root?.querySelector('#v35-save-state');if(e){e.textContent=text;setTimeout(()=>{if(e.isConnected)e.textContent='저장됨'},2200)}}
     function v35SaveGlobal(patch){const n={...getGlobalSettings(),...(patch||{})};saveGlobalSettings(n);v35Saved();return n}
     function saveV35Vc(value){
@@ -12853,7 +12858,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         return `<div class="tagfield" data-tagfield>
     <input type="hidden" id="${id}" value="${escapeHtml(value||'')}">
     <div class="tagchips"></div>
-    <input class="tagtyper" type="text" placeholder="${escapeHtml(placeholder||'태그 입력 후 Enter')}">
+    <input class="tagtyper" type="text" placeholder="${escapeHtml(placeholder||'태그 입력 후 엔터')}">
     </div>`;
     }
 
@@ -12919,13 +12924,13 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     </div></div>`;
     }
     function v35CollectRefs(container,baseRefs){return Array.from(container.querySelectorAll('[data-vref]')).map((box,i)=>normalizeReferenceSlot({...baseRefs[i],enabled:box.querySelector('[data-ref-enabled]').value==='1',type:box.querySelector('[data-ref-type]').value,assetId:box.querySelector('[data-ref-asset]').value||'',imageName:box.querySelector('[data-ref-name]').value||'',strength:box.querySelector('[data-ref-strength]').value,fidelity:box.querySelector('[data-ref-fidelity]').value}))}
-    function bindV35RefUi(container,slotNameGetter,onChange){const boxes=Array.from(container.querySelectorAll('[data-vref]'));boxes.forEach((box,i)=>{const asset=box.querySelector('[data-ref-asset]'),preview=box.querySelector('[data-ref-preview]');if(asset.value)readReferenceFileAsDataUrl(asset.value).then(data=>{if(data&&preview.isConnected)preview.innerHTML=`<img src="${escapeHtml(data)}" style="width:100%;height:100%;object-fit:contain">`}).catch(()=>{if(preview.isConnected)preview.textContent='불러오기 실패'});box.querySelector('[data-ref-file]')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const old=asset.value,name=slotNameGetter?.()||'character',id=await saveReferenceFileToLibrary(file,`${name}_ref${i+1}`);if(!box.isConnected)return;asset.value=id;box.querySelector('[data-ref-name]').value=file.name||id;box.querySelector('[data-ref-enabled]').value='1';onChange?.();if(old&&old!==id){try{await deleteReferenceFileFromLibrary(old)}catch(_){}}v35Toast(`Reference ${i+1} 저장 완료`,'success')}catch(err){v35Toast('Reference 저장 실패: '+err.message,'error',0)}finally{e.target.value=''}});box.querySelector('[data-ref-remove]')?.addEventListener('click',async()=>{const id=asset.value;asset.value='';box.querySelector('[data-ref-name]').value='';box.querySelector('[data-ref-enabled]').value='0';preview.textContent='No image';onChange?.();if(id){try{await deleteReferenceFileFromLibrary(id)}catch(_){}}})})}
+    function bindV35RefUi(container,slotNameGetter,onChange){const boxes=Array.from(container.querySelectorAll('[data-vref]'));boxes.forEach((box,i)=>{const asset=box.querySelector('[data-ref-asset]'),preview=box.querySelector('[data-ref-preview]');if(asset.value)readReferenceFileAsDataUrl(asset.value).then(data=>{if(data&&preview.isConnected)preview.innerHTML=`<img src="${escapeHtml(data)}" style="width:100%;height:100%;object-fit:contain">`}).catch(()=>{if(preview.isConnected)preview.textContent='불러오기 실패'});box.querySelector('[data-ref-file]')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const old=asset.value,name=slotNameGetter?.()||'character',id=await saveReferenceFileToLibrary(file,`${name}_ref${i+1}`);if(!box.isConnected)return;asset.value=id;box.querySelector('[data-ref-name]').value=file.name||id;box.querySelector('[data-ref-enabled]').value='1';onChange?.();if(old&&old!==id){try{await deleteReferenceFileFromLibrary(old)}catch(_){}}v35Toast(`참고 이미지 ${i+1} 저장 완료`,'success')}catch(err){v35Toast('참고 이미지 저장 실패: '+err.message,'error',0)}finally{e.target.value=''}});box.querySelector('[data-ref-remove]')?.addEventListener('click',async()=>{const id=asset.value;asset.value='';box.querySelector('[data-ref-name]').value='';box.querySelector('[data-ref-enabled]').value='0';preview.textContent='이미지 없음';onChange?.();if(id){try{await deleteReferenceFileFromLibrary(id)}catch(_){}}})})}
     function renderV35Characters(h){
         const g=getGlobalSettings(),r=getRoomSettings(),chars=r.characters||[],charUseCoords=g.naiSettings?.useCoords===true;
         let idx=Number(h.dataset.idx??0);
         if(idx>=chars.length)idx=Math.max(0,chars.length-1);
         const pc=r.pcCharacter||{},pcMode=String(pc.mode||'pov');
-        const PC_LABEL={pov:'POV · 화면에 안 나옴',visible:'화면에 등장',auto:'자동 판단'};
+        const PC_LABEL={pov:'1인칭 시점 · 주인공 눈으로 보기',visible:'화면에 등장',auto:'자동 판단'};
         h.innerHTML=`<h2 class="page-title">🎭 캐릭터</h2><div class="page-desc">저장 캐릭터와 주인공 설정을 관리해. 이번 장면에 누가 나오는지는 스튜디오에서 골라.</div>
     <div class="master">
     <div class="list">
@@ -13013,11 +13018,11 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     <span class="grow"></span><span class="help">바꾸면 자동으로 저장돼</span></div>
     <div class="grid2">
     <div class="field"><label>이름</label><input class="input" id="c-name" value="${escapeHtml(getCharacterSlotName(c))}"></div>
-    <div class="field"><label>별칭 <span class="labelnote">본문에서 이렇게 불려도 같은 사람</span></label>${v35TagFieldHtml('c-alias',normalizeCharacterAliases(c.aliases).join(', '),'별칭 입력 후 Enter')}</div>
+    <div class="field"><label>별칭 <span class="labelnote">본문에서 이렇게 불려도 같은 사람</span></label>${v35TagFieldHtml('c-alias',normalizeCharacterAliases(c.aliases).join(', '),'별칭 입력 후 엔터')}</div>
     </div>
-    <div class="field"><label>외형 <span class="labelnote">거의 안 바뀌는 것</span></label>${v35TagFieldHtml('c-app',c.appearanceTags||c.tags||'','태그 입력 후 Enter')}</div>
-    <div class="field"><label>기본 의상 <span class="labelnote">장면에서 바뀌면 자동으로 덮어씀</span></label>${v35TagFieldHtml('c-outfit',c.outfitTags||'','태그 입력 후 Enter')}</div>
-    <div class="field"><label>이 캐릭터 전용 UC</label><textarea class="ta compact" id="c-uc" placeholder="비워두면 기본 UC를 써">${escapeHtml(c.uc||'')}</textarea></div>
+    <div class="field"><label>외형 <span class="labelnote">거의 안 바뀌는 것</span></label>${v35TagFieldHtml('c-app',c.appearanceTags||c.tags||'','태그 입력 후 엔터')}</div>
+    <div class="field"><label>기본 의상 <span class="labelnote">장면에서 바뀌면 자동으로 덮어씀</span></label>${v35TagFieldHtml('c-outfit',c.outfitTags||'','태그 입력 후 엔터')}</div>
+    <div class="field"><label>이 캐릭터에서 제외할 요소</label><textarea class="ta compact" id="c-uc" placeholder="비워두면 기본 제외 태그를 써">${escapeHtml(c.uc||'')}</textarea></div>
     </div>
     <div class="section"><div class="section-title">레퍼런스<span class="grow"></span><span class="help">${refUnsupported?'현재 V5에서는 생성에 적용되지 않아. 저장·편집은 그대로 가능해.':'얼굴을 고정하고 싶을 때만 켜'}</span></div>${refs.map(v35RefHtml).join('')}</div>
     <div class="section"><div class="dangerline">
@@ -13079,16 +13084,16 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const refs = normalizeCharacterReferences(profile);
         const storedRefCount = refs.filter(ref => ref.assetId).length;
         const refUnsupported = !supportsNaiPreciseReference(getGlobalSettings().naiModel) && storedRefCount > 0;
-        d.innerHTML = `<div class="section" style="padding-top:0"><div class="section-title">Player Character</div>
-            <div class="field"><label>Enabled</label><select class="select" id="pc-en"><option value="1" ${pc.enabled?'selected':''}>켜기</option><option value="0" ${!pc.enabled?'selected':''}>끄기</option></select></div>
-            <div class="field"><label>Mode</label><select class="select" id="pc-mode"><option value="pov" ${mode==='pov'?'selected':''}>POV</option><option value="visible" ${mode==='visible'?'selected':''}>Visible</option><option value="auto" ${mode==='auto'?'selected':''}>자동</option></select></div><div class="help">이 방에 자동 저장돼. 자동과 POV는 같은 외형을 쓰고, Visible은 별도로 저장해.</div>
-            <div class="field"><label>이름</label><input class="input" id="pc-name" value="${escapeHtml(profile.name||'PC')}"></div>
-            <div class="field"><label>Appearance</label><textarea class="ta default" id="pc-app">${escapeHtml(profile.appearanceTags||'')}</textarea></div>
-            <div class="field"><label>Default outfit</label><textarea class="ta compact" id="pc-out">${escapeHtml(profile.outfitTags||'')}</textarea></div>
-            <div class="field"><label>UC</label><textarea class="ta compact" id="pc-uc">${escapeHtml(profile.uc||'')}</textarea></div></div>
+        d.innerHTML = `<div class="section" style="padding-top:0"><div class="section-title">주인공 설정</div>
+            <div class="field"><label>주인공 사용</label><select class="select" id="pc-en"><option value="1" ${pc.enabled?'selected':''}>켜기</option><option value="0" ${!pc.enabled?'selected':''}>끄기</option></select></div>
+            <div class="field"><label>등장 방식</label><select class="select" id="pc-mode"><option value="pov" ${mode==='pov'?'selected':''}>1인칭 시점</option><option value="visible" ${mode==='visible'?'selected':''}>화면에 등장</option><option value="auto" ${mode==='auto'?'selected':''}>자동</option></select></div><div class="help">이 방에 자동 저장돼. 자동과 1인칭 시점은 같은 외형을 써. 화면에 등장할 때의 외형은 따로 저장해.</div>
+            <div class="field"><label for="pc-name">주인공 이름 <span class="labelnote">기본 이름은 PC</span></label><input class="input" id="pc-name" value="${escapeHtml(profile.name||'PC')}"></div>
+            <div class="field"><label>외형 태그</label><textarea class="ta default" id="pc-app" placeholder="머리색, 눈매, 체형 등">${escapeHtml(profile.appearanceTags||'')}</textarea></div>
+            <div class="field"><label>기본 의상</label><textarea class="ta compact" id="pc-out" placeholder="평소 입는 옷과 장신구">${escapeHtml(profile.outfitTags||'')}</textarea></div>
+            <div class="field"><label>제외할 요소 (네거티브 태그)</label><textarea class="ta compact" id="pc-uc" placeholder="이 주인공에게 그리지 않았으면 하는 요소">${escapeHtml(profile.uc||'')}</textarea></div></div>
             <div class="section">
                 <div class="section-title">페소 외형 프리셋</div>
-                <div class="help">현재 모드의 이름·외형·의상·UC·레퍼런스를 보관해. 다른 방이나 다른 모드에도 불러올 수 있어.</div>
+                <div class="help">현재 모드의 이름·외형·의상·제외할 요소·참고 이미지를 보관해. 다른 방이나 다른 모드에도 불러올 수 있어.</div>
                 <div class="field"><label for="pc-preset-name">프리셋 이름</label>
                     <input class="input" id="pc-preset-name" placeholder="예: 청 · 평상복"></div>
                 <button class="btn" type="button" id="pc-preset-save">현재 외형 저장</button>
@@ -13096,7 +13101,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                     <select class="select" id="pc-preset-list"></select></div>
                 <div class="qbtns"><button class="btn" type="button" id="pc-preset-apply">이 모드에 적용</button>
                     <button class="btn ghost" type="button" id="pc-preset-delete">삭제</button></div>
-            </div><div class="section"><div class="section-title">레퍼런스 · ${profileKey.toUpperCase()} 프로필<span class="grow"></span>${refUnsupported?`<span class="help">레퍼런스 ${storedRefCount}개 저장됨 · V5 미지원</span>`:''}</div>${refs.map(v35RefHtml).join('')}</div>`;
+            </div><div class="section"><div class="section-title">참고 이미지 · ${profileKey === 'visible' ? '화면에 등장' : '1인칭 시점'}<span class="grow"></span>${refUnsupported?`<span class="help">레퍼런스 ${storedRefCount}개 저장됨 · V5 미지원</span>`:''}</div>${refs.map(v35RefHtml).join('')}</div>`;
         const field = selector => d.querySelector(selector);
         const presets = field('#pc-preset-list');
         const presetName = field('#pc-preset-name');
@@ -13509,7 +13514,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const chars=s?.promptState?.charPrompts||[];
         if(!chars.length)return '';
         const grid5=getNaiModelCapability(v35Model()).coordinateMode==='grid5';
-        return `<div class="pos-layer ${grid5?'grid5':''}" id="v35-pos-layer">${chars.map((c,i)=>{const center=normalizeNaiCharacterCenter(c.center,v35Model())||makeDefaultCenter(i,chars.length);return `<button class="pos-dot" type="button" data-pos-index="${i}" style="left:${center.x*100}%;top:${center.y*100}%" title="${escapeHtml(c.name||`Character ${i+1}`)} · ${center.x.toFixed(2)} / ${center.y.toFixed(2)}">${i+1}</button>`}).join('')}<div class="pos-hud">위치 편집 · ${grid5?'V4.5 5×5 격자':'V5 자유 좌표'} <button class="btn tiny" id="v35-pos-done" type="button">완료</button></div></div>`
+        return `<div class="pos-layer ${grid5?'grid5':''}" id="v35-pos-layer">${chars.map((c,i)=>{const center=normalizeNaiCharacterCenter(c.center,v35Model())||makeDefaultCenter(i,chars.length);return `<button class="pos-dot" type="button" data-pos-index="${i}" style="left:${center.x*100}%;top:${center.y*100}%" title="${escapeHtml(c.name||`캐릭터 ${i+1}`)} · ${center.x.toFixed(2)} / ${center.y.toFixed(2)}">${i+1}</button>`}).join('')}<div class="pos-hud">위치 편집 · ${grid5?'V4.5 5×5 격자':'V5 자유 좌표'} <button class="btn tiny" id="v35-pos-done" type="button">완료</button></div></div>`
     }
 
     function bindV35PositionOverlay(root){
@@ -13522,14 +13527,14 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             if(grid5){x=Math.round(x*4)/4;y=Math.round(y*4)/4}else if(e.shiftKey){x=Math.round(x/0.05)*0.05;y=Math.round(y/0.05)*0.05}
             const idx=Number(dot.dataset.posIndex),char=s.promptState.charPrompts?.[idx];if(!char)return;
             char.center={x:Number(x.toFixed(3)),y:Number(y.toFixed(3))};s.generation.useCoords=true;s.characterDirty=true;
-            dot.style.left=`${x*100}%`;dot.style.top=`${y*100}%`;dot.title=`${char.name||`Character ${idx+1}`} · ${x.toFixed(2)} / ${y.toFixed(2)}`;
+            dot.style.left=`${x*100}%`;dot.style.top=`${y*100}%`;dot.title=`${char.name||`캐릭터 ${idx+1}`} · ${x.toFixed(2)} / ${y.toFixed(2)}`;
         };
         layer.querySelectorAll('.pos-dot').forEach(dot=>{
             let dragging=false;
             dot.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();dragging=true;dot.setPointerCapture?.(e.pointerId);setPoint(dot,e)});
             dot.addEventListener('pointermove',e=>{if(dragging)setPoint(dot,e)});
             dot.addEventListener('pointerup',e=>{if(dragging)setPoint(dot,e);dragging=false});dot.addEventListener('pointercancel',()=>dragging=false);
-            dot.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();const idx=Number(dot.dataset.posIndex),char=s.promptState.charPrompts?.[idx];if(!char)return;const c=normalizeNaiCharacterCenter(char.center,v35Model())||makeDefaultCenter(idx,s.promptState.charPrompts.length),step=grid5?.25:(e.shiftKey?.05:.01);if(e.key==='ArrowLeft')c.x-=step;if(e.key==='ArrowRight')c.x+=step;if(e.key==='ArrowUp')c.y-=step;if(e.key==='ArrowDown')c.y+=step;char.center=normalizeNaiCharacterCenter(c,v35Model())||c;s.generation.useCoords=true;s.characterDirty=true;/* 다시 그리면 점의 포커스가 사라져 화살표를 한 번밖에 못 누른다. 제자리에서 옮긴다. */dot.style.left=`${char.center.x*100}%`;dot.style.top=`${char.center.y*100}%`;dot.title=`${char.name||`Character ${idx+1}`} · ${char.center.x.toFixed(2)} / ${char.center.y.toFixed(2)}`;const d=root.querySelector('#v35-dirty');if(d)d.textContent='● 프롬프트 수정됨'});
+            dot.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();const idx=Number(dot.dataset.posIndex),char=s.promptState.charPrompts?.[idx];if(!char)return;const c=normalizeNaiCharacterCenter(char.center,v35Model())||makeDefaultCenter(idx,s.promptState.charPrompts.length),step=grid5?.25:(e.shiftKey?.05:.01);if(e.key==='ArrowLeft')c.x-=step;if(e.key==='ArrowRight')c.x+=step;if(e.key==='ArrowUp')c.y-=step;if(e.key==='ArrowDown')c.y+=step;char.center=normalizeNaiCharacterCenter(c,v35Model())||c;s.generation.useCoords=true;s.characterDirty=true;/* 다시 그리면 점의 포커스가 사라져 화살표를 한 번밖에 못 누른다. 제자리에서 옮긴다. */dot.style.left=`${char.center.x*100}%`;dot.style.top=`${char.center.y*100}%`;dot.title=`${char.name||`캐릭터 ${idx+1}`} · ${char.center.x.toFixed(2)} / ${char.center.y.toFixed(2)}`;const d=root.querySelector('#v35-dirty');if(d)d.textContent='● 프롬프트 수정됨'});
         })
     }
 
@@ -13537,7 +13542,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         if(!body||cspV35Session?.inspector!=='prompt')return;
         const block=document.createElement('div');
         block.className='prompt-block';
-        block.innerHTML=`<div class="prompt-head"><b>프롬프트 도구</b><span class="grow"></span><span class="help">Danbooru</span></div><div class="field"><label>Danbooru 태그북 검색</label><div style="display:flex;gap:6px"><input class="input" id="v35-tag-search" placeholder="open mouth / 입 벌림" style="min-width:0;flex:1"><button class="btn" id="v35-tag-search-btn" type="button">검색</button></div><div id="v35-tag-results" class="help">검색 결과는 복사해서 원하는 프롬프트에 붙여넣어.</div></div>`;
+        block.innerHTML=`<div class="prompt-head"><b>프롬프트 도구</b><span class="grow"></span><span class="help">단부루</span></div><div class="field"><label>단부루 태그북 검색</label><div style="display:flex;gap:6px"><input class="input" id="v35-tag-search" placeholder="open mouth / 입 벌림" style="min-width:0;flex:1"><button class="btn" id="v35-tag-search-btn" type="button">검색</button></div><div id="v35-tag-results" class="help">검색 결과는 복사해서 원하는 프롬프트에 붙여넣어.</div></div>`;
         body.appendChild(block);
         const run=async()=>{const q=block.querySelector('#v35-tag-search').value.trim(),out=block.querySelector('#v35-tag-results');if(!q){out.textContent='검색어를 입력해.';return}out.textContent='태그북 검색 중…';try{const result=await searchDanbooruTagbook(q,12),rows=result.rows||[];out.innerHTML=rows.length?rows.map((r,i)=>`<div class="tag-result"><div class="tag-result-main"><code>${escapeHtml(r.tag||r.name||'')}</code><span class="tag-result-desc">${escapeHtml(r.ko||r.translation||r.wiki||'설명 없음')}</span></div><button class="btn tiny" data-copy-tag="${i}">복사</button></div>`).join(''):'결과 없음';out.querySelectorAll('[data-copy-tag]').forEach(btn=>btn.onclick=async()=>{const row=rows[Number(btn.dataset.copyTag)],tag=String(row?.tag||row?.name||'');if(tag){await copyTextToClipboard(tag);v35Toast(`태그 복사: ${tag}`,'success')}})}catch(err){out.textContent='검색 실패 · '+(err?.message||err)}};
         block.querySelector('#v35-tag-search-btn').onclick=run;
@@ -13576,20 +13581,20 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             <div class="field"><label for="s-openai-effort">추론 강도</label>
                 <select class="select" id="s-openai-effort">${buildOpenAiReasoningOptionsHtml(g.openaiReasoningEffort)}</select>
             </div>
-            <div class="field"><label for="s-openai-key">API 키</label>
-                <input class="input" id="s-openai-key" type="password" autocomplete="off" spellcheck="false" placeholder="${g.openaiApiKey?'저장됨 · 변경할 때만 입력':'OpenAI API Key'}">
+            <div class="field"><label for="s-openai-key">연결 키 (API 키)</label>
+                <input class="input" id="s-openai-key" type="password" autocomplete="off" spellcheck="false" placeholder="${g.openaiApiKey?'저장됨 · 변경할 때만 입력':'OpenAI API 키'}">
             </div>
         </div>`;
         const providerPanel=provider==='deepseek'
-            ? `<div class="section"><div class="section-title">🧠 DeepSeek <span class="badge ${g.deepseekApiKey?'ok':''}">${g.deepseekApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>모델</label><select class="select" id="s-deep-model">${buildDeepSeekModelOptionsHtml(g.deepseekModel)}</select></div><div class="field"><label>API 키</label><input class="input" id="s-deep-key" type="password" placeholder="${g.deepseekApiKey?'저장됨 · 변경할 때만 입력':'DeepSeek API Key'}"></div></div>`
+            ? `<div class="section"><div class="section-title">🧠 DeepSeek <span class="badge ${g.deepseekApiKey?'ok':''}">${g.deepseekApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>모델</label><select class="select" id="s-deep-model">${buildDeepSeekModelOptionsHtml(g.deepseekModel)}</select></div><div class="field"><label>연결 키 (API 키)</label><input class="input" id="s-deep-key" type="password" placeholder="${g.deepseekApiKey?'저장됨 · 변경할 때만 입력':'DeepSeek API 키'}"></div></div>`
             : provider==='firebase'
-                ? `<div class="section"><div class="section-title">🔥 Firebase AI Logic <span class="badge ${g.firebaseConfigJson?'ok':''}">${g.firebaseConfigJson?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>Firebase 설정</label><textarea class="ta compact" id="s-firebase" placeholder="${g.firebaseConfigJson?'저장됨 · 변경할 때만 입력':'firebaseConfig'}"></textarea></div><div class="field"><label>App Check 디버그 토큰</label><input class="input" id="s-fappcheck" type="password" autocomplete="off" spellcheck="false" placeholder="${g.firebaseAppCheckDebugToken?'저장됨 · 변경할 때만 입력':'123a4567-b89c-12d3-e456-789012345678'}"></div><div class="grid2"><div class="field"><label>리전</label><input class="input" id="s-floc" value="${escapeHtml(g.firebaseLocation||'global')}"></div><div class="field"><label>SDK</label><input class="input" id="s-fsdk" value="${escapeHtml(g.firebaseSdkVersion||'12.5.0')}"></div></div></div>`
-                : `<div class="section"><div class="section-title">✨ Google Gemini <span class="badge ${g.googleApiKey?'ok':''}">${g.googleApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>API 키</label><input class="input" id="s-google-key" type="password" placeholder="${g.googleApiKey?'저장됨 · 변경할 때만 입력':'Gemini API Key'}"></div></div>`;
+                ? `<div class="section"><div class="section-title">🔥 Firebase AI Logic <span class="badge ${g.firebaseConfigJson?'ok':''}">${g.firebaseConfigJson?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>Firebase 설정</label><textarea class="ta compact" id="s-firebase" placeholder="${g.firebaseConfigJson?'저장됨 · 변경할 때만 입력':'파이어베이스 설정값'}"></textarea></div><div class="field"><label>앱 인증용 디버그 토큰</label><input class="input" id="s-fappcheck" type="password" autocomplete="off" spellcheck="false" placeholder="${g.firebaseAppCheckDebugToken?'저장됨 · 변경할 때만 입력':'123a4567-b89c-12d3-e456-789012345678'}"></div><div class="grid2"><div class="field"><label>리전</label><input class="input" id="s-floc" value="${escapeHtml(g.firebaseLocation||'global')}"></div><div class="field"><label>개발 도구 버전 (SDK)</label><input class="input" id="s-fsdk" value="${escapeHtml(g.firebaseSdkVersion||'12.5.0')}"></div></div></div>`
+                : `<div class="section"><div class="section-title">✨ Google Gemini <span class="badge ${g.googleApiKey?'ok':''}">${g.googleApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>연결 키 (API 키)</label><input class="input" id="s-google-key" type="password" placeholder="${g.googleApiKey?'저장됨 · 변경할 때만 입력':'Gemini API 키'}"></div></div>`;
 
         h.innerHTML=`<h2 class="page-title">🔌 연결</h2><div class="page-desc">장면 분석 API와 NovelAI 인증을 관리해.</div>
-        <div class="section" style="padding-top:0"><div class="setting-row"><div class="setting-label"><b>장면 분석 API</b><span class="help">ScenePlan을 생성할 때 사용할 API</span></div><select class="select" id="s-provider"><option value="ai-studio" ${provider==='ai-studio'?'selected':''}>Google Gemini API</option><option value="firebase" ${provider==='firebase'?'selected':''}>Firebase AI Logic</option><option value="deepseek" ${provider==='deepseek'?'selected':''}>DeepSeek API</option><option value="openai" ${provider==='openai'?'selected':''}>OpenAI API (GPT)</option></select></div><div class="status-line" id="s-conn-status"></div>${provider!=='openai'?'<div class="help">GPT 추론 강도를 고르려면 위에서 OpenAI API (GPT)를 선택해줘.</div>':''}</div>
+        <div class="section" style="padding-top:0"><div class="setting-row"><div class="setting-label"><b>장면 분석 API</b><span class="help">대화를 읽고 삽화 장면을 정할 서비스</span></div><select class="select" id="s-provider"><option value="ai-studio" ${provider==='ai-studio'?'selected':''}>Google Gemini API</option><option value="firebase" ${provider==='firebase'?'selected':''}>Firebase AI Logic</option><option value="deepseek" ${provider==='deepseek'?'selected':''}>DeepSeek API</option><option value="openai" ${provider==='openai'?'selected':''}>OpenAI API (GPT)</option></select></div><div class="status-line" id="s-conn-status"></div>${provider!=='openai'?'<div class="help">GPT 추론 강도를 고르려면 위에서 OpenAI API (GPT)를 선택해줘.</div>':''}</div>
         ${provider==='openai'?openAiPanel:providerPanel}
-        <div class="section"><div class="section-title">🎨 NovelAI <span class="badge ${g.naiApiKey?'ok':''}">${g.naiApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>영구 API 토큰</label><input class="input" id="s-nai-key" type="password" placeholder="${g.naiApiKey?'저장됨 · 변경할 때만 입력':'NovelAI token'}"></div></div>
+        <div class="section"><div class="section-title">🎨 NovelAI <span class="badge ${g.naiApiKey?'ok':''}">${g.naiApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>영구 API 토큰</label><input class="input" id="s-nai-key" type="password" placeholder="${g.naiApiKey?'저장됨 · 변경할 때만 입력':'NovelAI 인증 토큰'}"></div></div>
         <div class="section"><div class="connection-actions"><button class="btn primary connection-test" id="s-test-scene">선택한 장면 분석 API 테스트</button><button class="btn" id="s-test-nai">NovelAI 테스트</button><div class="grow"></div><button class="btn danger" id="s-clear-creds">인증정보 전체 삭제</button></div></div>`;
 
         let timer=0;
@@ -13620,7 +13625,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 
         const status=h.querySelector('#s-conn-status');
         h.querySelector('#s-test-scene').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='장면 분석 API 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const req=getGeminiGenerateContentRequestConfig(draft);const data=await requestGeminiGenerateContent(req,{contents:[{role:'user',parts:[{text:'Reply with exactly: OK'}]}],generationConfig:buildGeminiConnectionTestGenerationConfig(req)});if(!extractTextFromGeminiResponseData(data))throw new Error('응답 본문이 비어 있어요.');const providerName={openai:'OpenAI',deepseek:'DeepSeek',firebase:'Firebase AI Logic','ai-studio':'Google Gemini'}[req.provider];status.textContent=`● 연결 정상 · ${providerName} · ${req.model}`;v35Toast(`${providerName} 연결 정상`,'success')}catch(err){status.textContent='! 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
-        h.querySelector('#s-test-nai').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='NovelAI 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const result=await fetchNaiAnlasBalance(draft.naiApiKey||'');status.textContent=`● NAI 정상 · ${Number(result.total||0).toLocaleString()} Anlas`;v35Toast('NovelAI 연결 정상','success')}catch(err){status.textContent='! NAI 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
+        h.querySelector('#s-test-nai').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='NovelAI 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const result=await fetchNaiAnlasBalance(draft.naiApiKey||'');status.textContent=`● 노벨AI 연결 정상 · ${Number(result.total||0).toLocaleString()} 안라스`;v35Toast('NovelAI 연결 정상','success')}catch(err){status.textContent='! 노벨AI 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#s-clear-creds').onclick=()=>{if(!confirm('Google / DeepSeek / OpenAI / Firebase / NovelAI 인증정보를 모두 삭제할까요?'))return;const cur=getGlobalSettings();saveGlobalSettings({...cur,googleApiKey:'',deepseekApiKey:'',openaiApiKey:'',firebaseConfigJson:'',firebaseAppCheckDebugToken:'',naiApiKey:''});v35Toast('인증정보를 삭제했어.','success');renderV35Connections(h)}
     }
     function renderV35GenerationDefaults(h){
@@ -13628,10 +13633,10 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const SIZES=[['832x1216','세로','832 × 1216'],['1024x1024','정사각','1024 × 1024'],['1216x832','가로','1216 × 832']];
         h.innerHTML=`<h2 class="page-title">🎨 생성</h2><div class="page-desc">스튜디오가 처음 열릴 때 쓰는 기본값이야. 장면마다 바꾸는 값은 스튜디오에서 조정해.</div>
     <div class="section" style="padding-top:0"><div class="section-title">기본 생성 설정</div>
-    <div class="grid2"><div class="field"><label>모델</label><select class="select" id="d-model">${buildNaiModelOptionsHtml(model)}</select></div><div class="field"><label>UC 프리셋</label><select class="select" id="d-uc">${buildNaiUcPresetOptionsHtml(getNaiUcPresetForModel(s,model),model)}</select></div></div>
+    <div class="grid2"><div class="field"><label>모델</label><select class="select" id="d-model">${buildNaiModelOptionsHtml(model)}</select></div><div class="field"><label>제외 태그 프리셋</label><select class="select" id="d-uc">${buildNaiUcPresetOptionsHtml(getNaiUcPresetForModel(s,model),model)}</select></div></div>
     <div class="field"><label>이미지 크기</label><div class="chips">${SIZES.map(([k,n,d])=>`<button type="button" class="chip" data-size="${k}">${n} <small>${d}</small></button>`).join('')}<button type="button" class="chip" id="d-size-manual">직접 입력</button></div>
     <div class="grid2" id="d-size-custom" style="display:none"><div class="field"><label>너비</label><input class="input" id="d-w" type="number" value="${s.width}"></div><div class="field"><label>높이</label><input class="input" id="d-h" type="number" value="${s.height}"></div></div></div>
-    <div class="grid2"><div class="field"><label>스텝</label><input class="input" id="d-steps" type="number" value="${s.steps}"></div>
+    <div class="grid2"><div class="field"><label>생성 단계 수</label><input class="input" id="d-steps" type="number" value="${s.steps}"></div>
     ${fam==='v5'?`<div class="field"><label>V5 품질</label><select class="select" id="d-v5q"><option value="none" ${s.v5QualityPreset==='none'?'selected':''}>없음</option><option value="light" ${s.v5QualityPreset==='light'?'selected':''}>라이트</option><option value="standard" ${s.v5QualityPreset==='standard'?'selected':''}>표준</option></select><span class="help">V4.5를 고르면 이 자리에 V4.5 품질 태그가 나와</span></div>`:`<div class="field"><label>V4.5 품질 태그</label><select class="select" id="d-q45"><option value="1" ${s.qualityToggle!==false?'selected':''}>켜기</option><option value="0" ${s.qualityToggle===false?'selected':''}>끄기</option></select></div>`}</div>
     </div>
     <div class="section"><div class="section-title">고정 프롬프트<span class="grow"></span><span class="help">모든 생성에 항상 붙는 값이야</span></div>
@@ -13640,8 +13645,8 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     <div class="field"><label>고정 네거티브</label><textarea class="ta compact" id="a-neg">${escapeHtml(g.baseNegative||'')}</textarea></div></div>
     <div class="section">
     <details class="fold-d"><summary class="fold"><span class="tt"><b>고급 기본값</b><span id="d-adv-sum"></span></span><span class="grow"></span><span class="help">결과가 이상할 때만 열어</span></summary>
-    <div class="grid2" style="margin-top:12px"><div class="field"><label>가이던스</label><input class="input" id="d-scale" type="number" step="0.1" value="${s.scale}"></div><div class="field"><label>리스케일</label><input class="input" id="d-rescale" type="number" step="0.02" value="${s.guidanceRescale}"></div></div>
-    <div class="grid2" style="margin-top:12px"><div class="field"><label>샘플러</label><select class="select" id="d-sampler">${v35SamplerOptions(s.sampler)}</select></div><div class="field"><label>노이즈 스케줄</label><select class="select" id="d-noise">${v35NoiseOptions(s.noiseSchedule)}</select></div></div></details>
+    <div class="grid2" style="margin-top:12px"><div class="field"><label>프롬프트 반영 강도</label><input class="input" id="d-scale" type="number" step="0.1" value="${s.scale}"></div><div class="field"><label>반영 강도 보정</label><input class="input" id="d-rescale" type="number" step="0.02" value="${s.guidanceRescale}"></div></div>
+    <div class="grid2" style="margin-top:12px"><div class="field"><label>이미지 생성 방식</label><select class="select" id="d-sampler">${v35SamplerOptions(s.sampler)}</select></div><div class="field"><label>노이즈 조절 방식</label><select class="select" id="d-noise">${v35NoiseOptions(s.noiseSchedule)}</select></div></div></details>
     </div>`;
 
         const save=()=>{
@@ -13668,7 +13673,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 
         const syncSummaries=()=>{
             const adv=h.querySelector('#d-adv-sum');
-            if(adv)adv.textContent=`가이던스 ${h.querySelector('#d-scale').value} · 리스케일 ${h.querySelector('#d-rescale').value} · ${h.querySelector('#d-sampler').value} · ${h.querySelector('#d-noise').value}`;
+            if(adv)adv.textContent=`반영 강도 ${h.querySelector('#d-scale').value} · 강도 보정 ${h.querySelector('#d-rescale').value} · ${h.querySelector('#d-sampler').selectedOptions[0].textContent} · ${h.querySelector('#d-noise').selectedOptions[0].textContent}`;
         };
 
         const syncSizeChips=()=>{
@@ -13711,7 +13716,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 <div class="stat"><span>장면</span><b>${st.sceneCount}<em>개</em></b></div>
 <div class="stat"><span>설정 저장 용량</span><b>${rep.cspKB}<em>KB</em></b></div>
 </div>
-<div class="help">이미지 파일은 브라우저 DB에 따로 저장돼. 위 용량은 설정과 기록 텍스트만 센 값이야.</div>
+<div class="help">이미지 파일은 브라우저 저장소에 따로 저장돼. 위 용량은 설정과 기록 텍스트만 센 값이야.</div>
 </div>
 <div class="section">
 <div class="section-title">📁 이미지 파일</div>
@@ -13747,10 +13752,10 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
     }
 
     function renderV35Advanced(h){
-        const g=getGlobalSettings(),usage=getGeminiUsageCostSummary();h.innerHTML=`<h2 class="page-title">🛠 고급</h2><div class="page-desc">지침, Danbooru 태그북, 원문/사용량. 정상 동작할 때는 건드리지 않아도 돼.</div><div class="section" style="padding-top:0"><div class="section-title">🎬 장면 디렉터 지침</div><textarea class="ta editor" id="a-gem">${escapeHtml(g.geminiInstruction||getDefaultGeminiInstructionV2())}</textarea></div><div class="section"><div class="section-title">🖼 렌더러 가이드</div><div class="field"><label>V5</label><textarea class="ta editor" id="a-v5">${escapeHtml(g.naiPromptGuideV5||getDefaultNaiPromptGuideV5())}</textarea></div><div class="field"><label>V4.5</label><textarea class="ta editor" id="a-v45">${escapeHtml(g.naiPromptGuideV45||getDefaultNaiPromptGuideV45())}</textarea></div></div><div class="section"><div class="section-title">👤 PC 지침</div><div class="field"><label>POV</label><textarea class="ta editor" id="a-pov">${escapeHtml(g.pcGeminiPovGuide||getDefaultPcGeminiPovGuideV2())}</textarea></div><div class="field"><label>화면 등장</label><textarea class="ta editor" id="a-vis">${escapeHtml(g.pcGeminiVisibleGuide||getDefaultPcGeminiVisibleGuideV2())}</textarea></div><div class="field"><label>Auto</label><textarea class="ta editor" id="a-auto">${escapeHtml(g.pcGeminiAutoGuide||getDefaultPcGeminiAutoGuideV2())}</textarea></div></div><div class="section"><div class="section-title">🏷 Danbooru 태그북</div><div class="status-line" id="a-tag-status">상태 확인 중…</div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" id="a-tag-download">다운로드 / 업데이트</button><button class="btn" id="a-tag-refresh">상태 새로고침</button><button class="btn danger" id="a-tag-clear">캐시 삭제</button></div><div class="field" style="margin-top:12px"><label>검색</label><div style="display:flex;gap:6px"><input class="input" id="a-tag-q" placeholder="blue eyes / 파란 눈"><button class="btn" id="a-tag-run">검색</button></div><div id="a-tag-result" class="help"></div></div></div><div class="section"><div class="section-title">📊 Gemini 사용량</div><div class="usage-table"><span class="head">모델</span><span class="head">요청</span><span class="head">입력</span><span class="head">출력</span>${usage.rows.length?usage.rows.map(r=>`<span>${escapeHtml(r.model)}</span><span>${formatGeminiUsageInt(r.count)}</span><span>${formatGeminiUsageInt(r.input)}</span><span>${formatGeminiUsageInt(r.output)}</span>`).join(''):'<span class="help">기록 없음</span>'}</div><div style="display:flex;gap:6px;margin-top:12px"><span class="help">총 요청 ${formatGeminiUsageInt(usage.usage.requestCount)} · 추정 ${formatGeminiUsageUsd(usage.totalCost)}</span><div class="grow"></div><button class="btn danger" id="a-usage-reset">사용량 초기화</button></div></div>`;
+        const g=getGlobalSettings(),usage=getGeminiUsageCostSummary();h.innerHTML=`<h2 class="page-title">🛠 고급</h2><div class="page-desc">지침, 단부루 태그북, 원문/사용량. 정상 동작할 때는 건드리지 않아도 돼.</div><div class="section" style="padding-top:0"><div class="section-title">🎬 장면 디렉터 지침</div><textarea class="ta editor" id="a-gem">${escapeHtml(g.geminiInstruction||getDefaultGeminiInstructionV2())}</textarea></div><div class="section"><div class="section-title">🖼 렌더러 가이드</div><div class="field"><label>V5</label><textarea class="ta editor" id="a-v5">${escapeHtml(g.naiPromptGuideV5||getDefaultNaiPromptGuideV5())}</textarea></div><div class="field"><label>V4.5</label><textarea class="ta editor" id="a-v45">${escapeHtml(g.naiPromptGuideV45||getDefaultNaiPromptGuideV45())}</textarea></div></div><div class="section"><div class="section-title">👤 주인공 지침</div><div class="field"><label>1인칭 시점</label><textarea class="ta editor" id="a-pov">${escapeHtml(g.pcGeminiPovGuide||getDefaultPcGeminiPovGuideV2())}</textarea></div><div class="field"><label>화면 등장</label><textarea class="ta editor" id="a-vis">${escapeHtml(g.pcGeminiVisibleGuide||getDefaultPcGeminiVisibleGuideV2())}</textarea></div><div class="field"><label>자동</label><textarea class="ta editor" id="a-auto">${escapeHtml(g.pcGeminiAutoGuide||getDefaultPcGeminiAutoGuideV2())}</textarea></div></div><div class="section"><div class="section-title">🏷 단부루 태그북</div><div class="status-line" id="a-tag-status">상태 확인 중…</div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" id="a-tag-download">다운로드 / 업데이트</button><button class="btn" id="a-tag-refresh">상태 새로고침</button><button class="btn danger" id="a-tag-clear">캐시 삭제</button></div><div class="field" style="margin-top:12px"><label>검색</label><div style="display:flex;gap:6px"><input class="input" id="a-tag-q" placeholder="blue eyes / 파란 눈"><button class="btn" id="a-tag-run">검색</button></div><div id="a-tag-result" class="help"></div></div></div><div class="section"><div class="section-title">📊 Gemini 사용량</div><div class="usage-table"><span class="head">모델</span><span class="head">요청</span><span class="head">입력</span><span class="head">출력</span>${usage.rows.length?usage.rows.map(r=>`<span>${escapeHtml(r.model)}</span><span>${formatGeminiUsageInt(r.count)}</span><span>${formatGeminiUsageInt(r.input)}</span><span>${formatGeminiUsageInt(r.output)}</span>`).join(''):'<span class="help">기록 없음</span>'}</div><div style="display:flex;gap:6px;margin-top:12px"><span class="help">총 요청 ${formatGeminiUsageInt(usage.usage.requestCount)} · 추정 ${formatGeminiUsageUsd(usage.totalCost)}</span><div class="grow"></div><button class="btn danger" id="a-usage-reset">사용량 초기화</button></div></div>`;
         let timer=0;const save=()=>{clearTimeout(timer);timer=setTimeout(()=>v35SaveGlobal({geminiInstruction:h.querySelector('#a-gem').value,naiPromptGuideV5:h.querySelector('#a-v5').value,naiPromptGuideV45:h.querySelector('#a-v45').value,pcGeminiPovGuide:h.querySelector('#a-pov').value,pcGeminiVisibleGuide:h.querySelector('#a-vis').value,pcGeminiAutoGuide:h.querySelector('#a-auto').value}),350)};h.querySelectorAll('textarea').forEach(x=>x.addEventListener('input',save));
         const status=h.querySelector('#a-tag-status');const refresh=async()=>{try{const c=await getDanbooruTagbookCache();status.innerHTML=buildDanbooruTagbookStatusHtml(c)}catch(err){status.textContent='상태 확인 실패 · '+(err?.message||err)}};refresh();h.querySelector('#a-tag-refresh').onclick=refresh;
-        h.querySelector('#a-tag-download').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='다운로드 중…';try{const c=await downloadDanbooruTagbookFromUrls({csvUrl:g.danbooruTagbookCsvUrl,taxonomyUrl:g.danbooruTagbookTaxonomyUrl,repoUrl:g.danbooruTagbookRepoUrl});danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();v35Toast(`태그북 저장 완료 · ${c.tagCount||0} tags`,'success');await refresh()}catch(err){v35Toast('태그북 다운로드 실패: '+(err?.message||err),'error',0)}finally{b.disabled=false;b.textContent=old}};
+        h.querySelector('#a-tag-download').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='다운로드 중…';try{const c=await downloadDanbooruTagbookFromUrls({csvUrl:g.danbooruTagbookCsvUrl,taxonomyUrl:g.danbooruTagbookTaxonomyUrl,repoUrl:g.danbooruTagbookRepoUrl});danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();v35Toast(`태그북 저장 완료 · 태그 ${c.tagCount||0}개`,'success');await refresh()}catch(err){v35Toast('태그북 다운로드 실패: '+(err?.message||err),'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#a-tag-clear').onclick=async()=>{if(!confirm('로컬 Danbooru Tagbook 캐시를 삭제할까요?'))return;await deleteDanbooruTagbookCache();danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();await refresh()};
         const run=async()=>{const q=h.querySelector('#a-tag-q').value.trim(),out=h.querySelector('#a-tag-result');if(!q){out.textContent='검색어를 입력해.';return}out.textContent='검색 중…';try{const r=await searchDanbooruTagbook(q,20),rows=r.rows||[];out.innerHTML=rows.length?rows.map((x,i)=>`<div class="tag-result"><code>${escapeHtml(x.tag||x.name||'')}</code><span>${escapeHtml(x.ko||x.translation||x.wiki||'')}</span><button class="btn tiny" data-atag="${i}">복사</button></div>`).join(''):'결과 없음';out.querySelectorAll('[data-atag]').forEach(b=>b.onclick=async()=>{const x=rows[Number(b.dataset.atag)],tag=String(x?.tag||x?.name||'');await copyTextToClipboard(tag);v35Toast(`태그 복사: ${tag}`,'success')})}catch(err){out.textContent='검색 실패 · '+(err?.message||err)}};h.querySelector('#a-tag-run').onclick=run;h.querySelector('#a-tag-q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run()}};
         cspComicAttachAdvanced(h);
@@ -13985,7 +13990,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
     function cspComicValidate(plan, input) {
         const errors = [];
         const fail = message => errors.push(message);
-        if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('ComicPlan JSON 객체가 필요해요.');
+        if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('만화 콘티 원본을 JSON 형식으로 입력해줘.');
         if (plan.schema!=='csp.comic-plan' || plan.version!==1 || plan.outputKind!=='comic') fail('schema/version/outputKind가 만화 계약과 달라요.');
         if (plan.targetMessageId!==input.targetMessageId) fail('대상 메시지 ID가 달라요.');
         if (!['ready','needs_input'].includes(plan.status)) fail('status가 없어요.');
@@ -13997,7 +14002,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         if (input.options.layout!=='auto' && plan.page?.layout!==input.options.layout) fail('지정한 레이아웃과 달라요.');
         if (!['none','pov','visible'].includes(plan.resolvedPcMode)) fail('PC 표시 정책이 없어요.');
         if (input.options.pcPolicy==='pov' && plan.resolvedPcMode==='visible') fail('POV에서 PC 전신을 표시할 수 없어요.');
-        if (input.options.pcPolicy==='none' && plan.resolvedPcMode!=='none') fail('PC 비등장 설정과 달라요.');
+        if (input.options.pcPolicy==='none' && plan.resolvedPcMode!=='none') fail('주인공을 표시하지 않는 설정과 달라요.');
         const registry = new Map(input.registry.map(c=>[c.characterId,c]));
         if (plan.resolvedPcMode==='visible' && !registry.get('pc')?.visualIdentity) fail('PC 등록 외형이 없어요.');
         const refs = new Map(input.targetParagraphs.map(p=>[p.ref,p.text]));
@@ -14151,12 +14156,12 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         cspComicValidate(s.plan,s.input);
         if(s.plan.status!=='ready') throw new Error('콘티에 확인이 필요한 내용이 있어요.');
         const ps=s.promptOverride?cspComicClone(s.promptOverride):cspComicCompile(s);
-        if(!ps.basePrompt.trim()) throw new Error('Base Prompt가 비어 있어요.');
+        if(!ps.basePrompt.trim()) throw new Error('공통 프롬프트가 비어 있어요.');
         const tail=ps.basePrompt.split(/\n\nText: /).slice(1).join('\n\nText: ');
         if(tail.length>(s.generation.model===NAI_V5_CURATED_MODEL?374:750)) throw new Error('이미지 속 텍스트 길이 한도를 초과했어요. 대사를 줄여줘.');
         const settings={...s.generation,outputKind:'comic',useCoords:false,ucPreset:1,ucPresetV5:1};
         if(![settings.width,settings.height].every(n=>Number.isInteger(n)&&n>=64&&n<=4096&&n%64===0)) throw new Error('가로·세로는 64~4096 사이의 64 배수로 입력해줘.');
-        if(!Number.isFinite(settings.scale)||settings.scale<0||settings.scale>10||!Number.isInteger(settings.steps)||settings.steps<1||settings.steps>50) throw new Error('Steps와 CFG 설정을 확인해줘.');
+        if(!Number.isFinite(settings.scale)||settings.scale<0||settings.scale>10||!Number.isInteger(settings.steps)||settings.steps<1||settings.steps>50) throw new Error('생성 단계 수와 프롬프트 반영 강도을 확인해줘.');
         if(reroll)settings.seed=cspFreshRerollSeed(settings.seed);
         else if(settings.seed==='') settings.seed=Math.floor(Math.random()*4294967295);
         const storedPlan=cspComicStoredPlan(s);
@@ -14330,8 +14335,8 @@ function planHeadHtml(s){
 function panelCardHtml(s,p,i,m){
   const locked=s.locked.has(p.id),on=s.comicSel===i;
   const lines=p.texts.length?p.texts.map((t,j)=>`<div class="tline"><div class="tl-head"><span class="kind ${t.kind}">${KIND[t.kind]}</span>${t.speakerId?`<span class="who">${esc(nameOf(s,t.speakerId))}</span>`:(t.kind==='speech'||t.kind==='thought')?'<span class="who">화자 없음</span>':''}${t.speakerVisibility==='off_panel'?'<span class="badge">화면 밖</span>':''}</div><textarea class="ta line" data-text="${i}:${j}" rows="2" aria-label="${i+1}컷 ${KIND[t.kind]}">${esc(t.renderText)}</textarea><div class="src">원문 · ${esc(t.sourceText)}</div></div>`).join(''):'<div class="slotline is-static">대사 없음 · 그림으로만 보여줘</div>';
-  const cast=p.cast.map((c,j)=>`<div class="castblk"><div class="cb-head"><span class="avatar">${esc(nameOf(s,c.characterId).slice(0,1))}</span><b>${esc(nameOf(s,c.characterId))}</b><span class="badge">${POS[c.position]||esc(c.position)}</span><span class="badge ${c.actingBasis==='explicit'?'accent':''}">${ACT[c.actingBasis]||esc(c.actingBasis)}</span></div><div class="field"><label>자세 · 표정 <span class="opt">NAI 영어</span></label><textarea class="ta compact mono" data-pose="${i}:${j}" rows="2" spellcheck="false">${esc(c.poseEn)}</textarea></div><div class="grid2 ${m?'stack':''}"><div class="field"><label>이 컷의 의상</label><input class="input" data-outfit="${i}:${j}" value="${esc(c.outfitDeltaEn||'')}" placeholder="비워두면 등록 의상"></div><div class="field"><label>소지품</label><input class="input" data-props="${i}:${j}" value="${esc((c.heldPropsEn||[]).join(', '))}" placeholder="쉼표로 구분"></div></div></div>`).join('');
-  return `<article class="pcard ${on?'on':''} ${locked?'locked':''}" data-panel-card="${i}" aria-label="${i+1}컷"><div class="pc-head"><span class="pno">${i+1}</span><span class="badge">${SHOT[p.shot]||esc(p.shot)}</span><span class="grow"></span><label class="locktog ${locked?'on':''}" title="고정하면 콘티를 다시 만들어도 이 컷은 그대로야"><input type="checkbox" data-lock="${i}" ${locked?'checked':''}>${locked?'🔒 고정됨':'🔓 고정'}</label><button type="button" class="btn tiny" data-refine="${i}" ${locked||s.restoredOnly?'disabled':''} title="이 컷만 다시 분석">↻ 재분석</button></div><p class="beat">${esc(p.beatKo)}</p><p class="focus">${esc(p.focusKo)}</p><div class="tlines">${lines}</div><details class="fold"><summary class="slotline">구도 · 인물 · 근거<span class="grow"></span><span class="badge">인물 ${p.cast.length}</span><span class="badge">근거 ${p.basis.length}</span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="field"><label>컷 구도 <span class="opt">NAI 영어</span></label><textarea class="ta compact mono" data-frame="${i}" rows="3" spellcheck="false">${esc(p.frameEn)}</textarea></div>${cast}<div class="field"><label>PC 부분 묘사 <span class="opt">POV일 때 손 · 팔</span></label><textarea class="ta compact mono" data-fragment="${i}" rows="2" placeholder="필요 없으면 비워둬" spellcheck="false">${esc(p.pcFragmentEn)}</textarea></div>${p.basis.map(b=>`<blockquote class="quote">${esc(b.quote)}</blockquote>`).join('')}</div></details></article>`;
+  const cast=p.cast.map((c,j)=>`<div class="castblk"><div class="cb-head"><span class="avatar">${esc(nameOf(s,c.characterId).slice(0,1))}</span><b>${esc(nameOf(s,c.characterId))}</b><span class="badge">${POS[c.position]||esc(c.position)}</span><span class="badge ${c.actingBasis==='explicit'?'accent':''}">${ACT[c.actingBasis]||esc(c.actingBasis)}</span></div><div class="field"><label>자세 · 표정 <span class="opt">그림 생성용 영어</span></label><textarea class="ta compact mono" data-pose="${i}:${j}" rows="2" spellcheck="false">${esc(c.poseEn)}</textarea></div><div class="grid2 ${m?'stack':''}"><div class="field"><label>이 컷의 의상</label><input class="input" data-outfit="${i}:${j}" value="${esc(c.outfitDeltaEn||'')}" placeholder="비워두면 등록 의상"></div><div class="field"><label>소지품</label><input class="input" data-props="${i}:${j}" value="${esc((c.heldPropsEn||[]).join(', '))}" placeholder="쉼표로 구분"></div></div></div>`).join('');
+  return `<article class="pcard ${on?'on':''} ${locked?'locked':''}" data-panel-card="${i}" aria-label="${i+1}컷"><div class="pc-head"><span class="pno">${i+1}</span><span class="badge">${SHOT[p.shot]||esc(p.shot)}</span><span class="grow"></span><label class="locktog ${locked?'on':''}" title="고정하면 콘티를 다시 만들어도 이 컷은 그대로야"><input type="checkbox" data-lock="${i}" ${locked?'checked':''}>${locked?'🔒 고정됨':'🔓 고정'}</label><button type="button" class="btn tiny" data-refine="${i}" ${locked||s.restoredOnly?'disabled':''} title="이 컷만 다시 분석">↻ 재분석</button></div><p class="beat">${esc(p.beatKo)}</p><p class="focus">${esc(p.focusKo)}</p><div class="tlines">${lines}</div><details class="fold"><summary class="slotline">구도 · 인물 · 근거<span class="grow"></span><span class="badge">인물 ${p.cast.length}</span><span class="badge">근거 ${p.basis.length}</span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="field"><label>컷 구도 <span class="opt">그림 생성용 영어</span></label><textarea class="ta compact mono" data-frame="${i}" rows="3" spellcheck="false">${esc(p.frameEn)}</textarea></div>${cast}<div class="field"><label>주인공의 신체 일부 <span class="opt">1인칭 시점에서 보이는 손·팔 등</span></label><textarea class="ta compact mono" data-fragment="${i}" rows="2" placeholder="필요 없으면 비워둬" spellcheck="false">${esc(p.pcFragmentEn)}</textarea></div>${p.basis.map(b=>`<blockquote class="quote">${esc(b.quote)}</blockquote>`).join('')}</div></details></article>`;
 }
 function storyHtml(s,m){
   let h='';
@@ -14342,7 +14347,7 @@ function storyHtml(s,m){
   return h+planHeadHtml(s)+s.plan.panels.map((x,i)=>panelCardHtml(s,x,i,m)).join('');
 }
 function jsonHtml(s){
-  return `<p class="lead">구조를 직접 고칠 때만 써. 적용하면 형식 검사를 통과해야 반영돼.</p><textarea class="ta editor json" id="cc-json" spellcheck="false" aria-label="ComicPlan JSON">${esc(s.plan?JSON.stringify(s.plan,null,2):'')}</textarea><button type="button" class="btn" id="cc-json-apply" ${s.input?'':'disabled'}>JSON 적용</button>`;
+  return `<p class="lead">구조를 직접 고칠 때만 써. 적용하면 형식 검사를 통과해야 반영돼.</p><textarea class="ta editor json" id="cc-json" spellcheck="false" aria-label="만화 콘티 원본 (JSON)">${esc(s.plan?JSON.stringify(s.plan,null,2):'')}</textarea><button type="button" class="btn" id="cc-json-apply" ${s.input?'':'disabled'}>원본 데이터 적용</button>`;
 }
 function promptHtml(s,m){
   let ps=null,err='';
@@ -14351,30 +14356,30 @@ function promptHtml(s,m){
   if(s.promptOverride)h+='<div class="notebox accent">저장됐거나 직접 고친 프롬프트를 쓰는 중이야.</div>';
   if(err)h+=`<div class="notebox warn">${esc(err)}</div>`;
   h+=`<section class="blk"><div class="blk-title">공통 스타일</div><div class="field"><label for="cc-positive">화풍 · 작가 태그</label><textarea class="ta compact mono" id="cc-positive" rows="2" spellcheck="false">${esc(s.fixedPositive)}</textarea></div><div class="field"><label for="cc-negative">네거티브</label><textarea class="ta compact mono" id="cc-negative" rows="2" spellcheck="false">${esc(s.fixedNegative)}</textarea></div></section>`;
-  if(!ps){h+='<section class="blk"><div class="empty-mini"><b>아직 조립할 콘티가 없어</b><span>콘티를 만들면 NAI로 보낼 문장을 여기서 확인할 수 있어.</span></div></section>'}
+  if(!ps){h+='<section class="blk"><div class="empty-mini"><b>아직 조립할 콘티가 없어</b><span>콘티를 만들면 노벨AI로 보낼 문장을 여기서 확인할 수 있어.</span></div></section>'}
   else{
     const hasText=s.plan.panels.some(x=>x.texts.length);
-    h+=`<section class="blk"><div class="blk-title">Base Prompt ${hasText?'<span class="badge accent">대사 포함</span>':''}<span class="grow"></span><span class="help">${ps.basePrompt.length.toLocaleString()}자</span></div><textarea class="ta editor" id="cc-base" spellcheck="false" aria-label="Base Prompt">${esc(ps.basePrompt)}</textarea></section>`;
+    h+=`<section class="blk"><div class="blk-title">공통 프롬프트 ${hasText?'<span class="badge accent">대사 포함</span>':''}<span class="grow"></span><span class="help">${ps.basePrompt.length.toLocaleString()}자</span></div><textarea class="ta editor" id="cc-base" spellcheck="false" aria-label="공통 프롬프트">${esc(ps.basePrompt)}</textarea></section>`;
     h+=`<section class="blk"><div class="blk-title">캐릭터 <span class="badge accent">${ps.charPrompts.length}</span></div>${ps.charPrompts.map((c,i)=>`<div class="field"><label>${esc(c.name)}</label><textarea class="ta default mono" data-charprompt="${i}" spellcheck="false">${esc(c.prompt)}</textarea></div>`).join('')}</section>`;
     h+='<div class="row2"><button type="button" class="btn" id="cc-recompile" title="직접 고친 내용을 버리고 콘티에서 다시 만들기">↺ 콘티에서 다시 조립</button><button type="button" class="btn" id="cc-copy">⧉ 프롬프트 복사</button></div>';
   }
-  if(m)h+=`<details class="fold"><summary class="slotline"><b>ComicPlan JSON 편집</b><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody">${jsonHtml(s)}</div></details>`;
+  if(m)h+=`<details class="fold"><summary class="slotline"><b>만화 콘티 원본 편집 (JSON)</b><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody">${jsonHtml(s)}</div></details>`;
   return h;
 }
 function generateHtml(s){
   const g=s.generation,k=sizeKey(g),c=isCustom(s),n=Math.max(1,s.input?.targetParagraphs?.length||100);
   return `<section class="blk"><div class="blk-title">이미지 크기</div><div class="chips">${SIZES.map(([key,name,detail])=>`<button type="button" class="chip ${key===k&&!c?'on':''}" data-cc-size="${key}" aria-pressed="${key===k&&!c}">${name} <small>${detail}</small></button>`).join('')}<button type="button" class="chip ${c?'on':''}" id="cc-size-custom" aria-pressed="${c}">직접 입력</button></div>${c?`<div class="grid2"><div class="field"><label>너비</label><input class="input" data-gen="width" type="number" min="64" max="4096" step="64" value="${g.width}"></div><div class="field"><label>높이</label><input class="input" data-gen="height" type="number" min="64" max="4096" step="64" value="${g.height}"></div></div><p class="help">64 단위로 맞춰줘.</p>`:''}</section>
-<section class="blk"><div class="blk-title">샘플링</div><div class="grid2"><div class="field"><label>스텝</label><input class="input" data-gen="steps" type="number" min="1" max="50" step="1" value="${g.steps}"></div><div class="field"><label for="cc-seed">Seed</label><input class="input" id="cc-seed" type="number" min="0" max="4294967295" value="${esc(g.seed)}" placeholder="비우면 랜덤"></div></div></section>
-<section class="blk"><details class="fold cc-advanced" ${s.comicAdvanced?'open':''}><summary class="slotline"><b>고급 설정</b><span class="optsum">가이던스 ${g.scale} · 리스케일 ${g.guidanceRescale}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="grid2"><div class="field"><label>가이던스 (CFG)</label><input class="input" data-gen="scale" type="number" min="0" max="10" step="0.1" value="${g.scale}"></div><div class="field"><label>리스케일</label><input class="input" data-gen="guidanceRescale" type="number" min="0" max="1" step="0.01" value="${g.guidanceRescale}"></div></div><div class="grid2"><div class="field"><label for="cc-sampler">샘플러</label><select class="select" id="cc-sampler">${samplerOpts(g.sampler)}</select></div><div class="field"><label for="cc-noise">노이즈 스케줄</label><select class="select" id="cc-noise">${noiseOpts(g.noiseSchedule)}</select></div></div><p class="help">만화용 UC는 라이트로 고정돼.</p></div></details></section>
+<section class="blk"><div class="blk-title">샘플링</div><div class="grid2"><div class="field"><label>생성 단계 수</label><input class="input" data-gen="steps" type="number" min="1" max="50" step="1" value="${g.steps}"></div><div class="field"><label for="cc-seed">시드 (생성 기준 숫자)</label><input class="input" id="cc-seed" type="number" min="0" max="4294967295" value="${esc(g.seed)}" placeholder="비우면 랜덤"></div></div></section>
+<section class="blk"><details class="fold cc-advanced" ${s.comicAdvanced?'open':''}><summary class="slotline"><b>고급 설정</b><span class="optsum">반영 강도 ${g.scale} · 강도 보정 ${g.guidanceRescale}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="grid2"><div class="field"><label>프롬프트 반영 강도</label><input class="input" data-gen="scale" type="number" min="0" max="10" step="0.1" value="${g.scale}"></div><div class="field"><label>반영 강도 보정</label><input class="input" data-gen="guidanceRescale" type="number" min="0" max="1" step="0.01" value="${g.guidanceRescale}"></div></div><div class="grid2"><div class="field"><label for="cc-sampler">이미지 생성 방식</label><select class="select" id="cc-sampler">${samplerOpts(g.sampler)}</select></div><div class="field"><label for="cc-noise">노이즈 조절 방식</label><select class="select" id="cc-noise">${noiseOpts(g.noiseSchedule)}</select></div></div><p class="help">만화의 제외 태그 프리셋은 ‘가볍게 제외’로 고정돼.</p></div></details></section>
 <section class="blk"><div class="blk-title">메시지에 넣을 위치</div><div class="grid2"><div class="field"><label for="cc-insert">몇 번째 문단 뒤</label><input class="input" id="cc-insert" type="number" min="1" max="${n}" value="${s.insertAfterParagraph+1}"></div></div>${s.input?`<p class="help">이 답변은 문단이 ${n}개야. 처음엔 마지막 문단 뒤로 잡혀 있어.</p>`:''}</section>`;
 }
 function charactersHtml(s){
   const list=s.registry.filter(r=>!r.isPc||r.enabled),count=id=>s.plan?s.plan.panels.filter(p=>p.cast.some(c=>c.characterId===id)).length:0,pcOff=s.registry.some(r=>r.isPc&&!r.enabled);
-  return `<p class="lead">이 만화에만 쓰는 외형이야. 여기서 고쳐도 방의 캐릭터 등록값은 그대로야.</p>${list.map(c=>`<section class="blk charblk"><div class="cb-head"><span class="avatar">${esc(c.name.slice(0,1))}</span><b>${esc(c.name)}</b>${c.isPc?'<span class="badge accent">PC</span>':''}<span class="grow"></span>${s.plan?`<span class="badge">${count(c.characterId)}컷 등장</span>`:''}</div><div class="field"><label>고정 외형</label><textarea class="ta compact mono" data-identity="${esc(c.characterId)}" rows="3" spellcheck="false">${esc(c.visualIdentity)}</textarea></div><div class="field"><label>기본 의상</label><textarea class="ta compact mono" data-baseoutfit="${esc(c.characterId)}" rows="2" spellcheck="false">${esc(c.currentOutfit)}</textarea></div></section>`).join('')}${pcOff?'<div class="slotline is-static">PC 꺼짐 · 방 설정의 PC 사용 여부를 따라가</div>':''}`;
+  return `<p class="lead">이 만화에만 쓰는 외형이야. 여기서 고쳐도 방의 캐릭터 등록값은 그대로야.</p>${list.map(c=>`<section class="blk charblk"><div class="cb-head"><span class="avatar">${esc(c.name.slice(0,1))}</span><b>${esc(c.name)}</b>${c.isPc?'<span class="badge accent">주인공</span>':''}<span class="grow"></span>${s.plan?`<span class="badge">${count(c.characterId)}컷 등장</span>`:''}</div><div class="field"><label>고정 외형</label><textarea class="ta compact mono" data-identity="${esc(c.characterId)}" rows="3" spellcheck="false">${esc(c.visualIdentity)}</textarea></div><div class="field"><label>기본 의상</label><textarea class="ta compact mono" data-baseoutfit="${esc(c.characterId)}" rows="2" spellcheck="false">${esc(c.currentOutfit)}</textarea></div></section>`).join('')}${pcOff?'<div class="slotline is-static">주인공 꺼짐 · 이 방의 주인공 설정을 따라가</div>':''}`;
 }
 function instructionsHtml(){
   const settings=getGlobalSettings(),DIRECTOR=settings.comicDirectorInstruction||CSP_COMIC_DIRECTOR,RENDERER=settings.comicRendererInstruction||CSP_COMIC_RENDERER;
-  return `<p class="lead">만화에만 쓰는 지침이야. 삽화 지침과 따로 저장되고, JSON 출력 형식은 프로그램이 알아서 붙여.</p><section class="blk"><div class="field"><label for="cc-director">만화 디렉터 지침</label><textarea class="ta editor" id="cc-director" spellcheck="false">${esc(DIRECTOR)}</textarea></div><div class="field"><label for="cc-renderer">NAI V5 만화 작성 지침</label><textarea class="ta editor" id="cc-renderer" spellcheck="false">${esc(RENDERER)}</textarea></div></section><div class="row2"><button type="button" class="btn" id="cc-save-instructions">지침 저장</button><button type="button" class="btn danger" id="cc-reset-instructions">기본 지침으로 복원</button></div>`;
+  return `<p class="lead">만화에만 쓰는 지침이야. 삽화 지침과 따로 저장되고, JSON 출력 형식은 프로그램이 알아서 붙여.</p><section class="blk"><div class="field"><label for="cc-director">만화 디렉터 지침</label><textarea class="ta editor" id="cc-director" spellcheck="false">${esc(DIRECTOR)}</textarea></div><div class="field"><label for="cc-renderer">노벨AI V5 만화 작성 지침</label><textarea class="ta editor" id="cc-renderer" spellcheck="false">${esc(RENDERER)}</textarea></div></section><div class="row2"><button type="button" class="btn" id="cc-save-instructions">지침 저장</button><button type="button" class="btn danger" id="cc-reset-instructions">기본 지침으로 복원</button></div>`;
 }
 
 /* ───────── PC 화면 ───────── */
@@ -14384,13 +14389,13 @@ function pcHtml(s){
   const tabBtn=(k,label,extra='')=>`<button type="button" class="tab ${tab===k?'active':''}" data-tab="${k}" role="tab" aria-selected="${tab===k}" ${d}>${label}${extra}</button>`;
   const body={story:storyHtml,prompt:promptHtml,generate:generateHtml}[tab](s,false);
   const railBtn=(k,ic,t)=>`<button type="button" class="iconbtn ${s.tool===k?'active':''}" data-tool="${k}" ${d} title="${t}" aria-label="${t}" aria-pressed="${s.tool===k}">${ic}</button>`;
-  const toolTitle={characters:`👥 인물 <span class="badge accent">${s.registry.filter(r=>!r.isPc||r.enabled).length}</span>`,instructions:'📜 만화 지침',json:'⌘ ComicPlan JSON'}[s.tool];
+  const toolTitle={characters:`👥 인물 <span class="badge accent">${s.registry.filter(r=>!r.isPc||r.enabled).length}</span>`,instructions:'📜 만화 지침',json:'⌘ 만화 콘티 원본 (JSON)'}[s.tool];
   const toolBody=s.tool==='characters'?charactersHtml(s):s.tool==='instructions'?instructionsHtml():s.tool==='json'?jsonHtml(s):'';
   const film=p?`<span class="film-label">컷</span><div class="pchips">${p.panels.map((x,i)=>`<button type="button" class="pchip ${s.comicSel===i?'on':''}" data-cc-panel="${i}" title="${esc(x.beatKo)}"><b>${i+1}</b>${SHOT[x.shot]||esc(x.shot)}${s.locked.has(x.id)?' 🔒':''}${x.texts.length?`<span class="pc-t">💬${x.texts.length}</span>`:''}</button>`).join('')}</div><div class="grow"></div><span class="film-meta">${LAYOUT_LABELS[p.page.layout]} · ${p.page.readingDirection==='rtl'?'오른쪽부터':'왼쪽부터'} 읽기 · 배치는 실제 그림과 다를 수 있어</span>`:'<span class="film-label">컷</span><span class="help">콘티를 만들면 컷이 여기 나란히 보여.</span>';
   return `<div class="veil"><div class="v35-app" role="dialog" aria-modal="true" aria-label="만화 스튜디오">
-<div class="v35-top"><div class="v35-brand"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> Scene Painter <small>만화 스튜디오</small></div><span class="topsep" aria-hidden="true"></span><select class="select q" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'NAI V5 Full',[MODEL_CURATED]:'NAI V5 Curated'},s.generation.model)}</select><select class="select q" id="cc-quality" aria-label="V5 품질" ${d}>${opts({none:'품질 · 없음',light:'품질 · 라이트',standard:'품질 · 표준'},s.generation.v5QualityPreset)}</select><select class="select q" id="cc-q-size" aria-label="이미지 크기" ${d}>${sizeOpts(s)}</select><div class="grow"></div><button type="button" class="iconbtn close" id="cc-close" aria-label="닫기" title="닫기 (Esc)">×</button></div>
+<div class="v35-top"><div class="v35-brand"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 장면 삽화 <small>만화 스튜디오</small></div><span class="topsep" aria-hidden="true"></span><select class="select q" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'NAI V5 전체판',[MODEL_CURATED]:'NAI V5 엄선판'},s.generation.model)}</select><select class="select q" id="cc-quality" aria-label="V5 품질" ${d}>${opts({none:'품질 · 없음',light:'품질 · 라이트',standard:'품질 · 표준'},s.generation.v5QualityPreset)}</select><select class="select q" id="cc-q-size" aria-label="이미지 크기" ${d}>${sizeOpts(s)}</select><div class="grow"></div><button type="button" class="iconbtn close" id="cc-close" aria-label="닫기" title="닫기 (Esc)">×</button></div>
 <div class="studio ${s.tool?'panel':''}">
-<div class="rail">${railBtn('characters','👥','인물 외형')}${railBtn('instructions','📜','만화 지침')}<div class="grow"></div>${railBtn('json','⌘','ComicPlan JSON')}</div>
+<div class="rail">${railBtn('characters','👥','인물 외형')}${railBtn('instructions','📜','만화 지침')}<div class="grow"></div>${railBtn('json','⌘','만화 콘티 원본 (JSON)')}</div>
 ${s.tool?`<aside class="context-panel" data-scroll="tool" aria-label="도구 패널"><div class="panel-head"><h3>${toolTitle}</h3><button type="button" class="iconbtn" style="margin-left:auto" data-close-tool aria-label="도구 패널 닫기">×</button></div><fieldset ${d}>${toolBody}</fieldset></aside>`:''}
 <main class="output">${canvasHtml(s,false)}<div class="film">${film}</div></main>
 <aside class="inspector"><div class="inspector-tabs" role="tablist">${tabBtn('story','<svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 콘티',p?` <span class="badge">${p.panels.length}</span>`:'')}${tabBtn('prompt','✍ 프롬프트',s.promptOverride?' <i class="dot" title="직접 수정됨"></i>':'')}${tabBtn('generate','⚙ 생성')}${tabBtn('mixer','✂ 컷 편집')}</div><div class="inspector-body" data-scroll="inspector"><fieldset ${d}>${body}</fieldset></div></aside>
@@ -14407,7 +14412,7 @@ function mobileHtml(s){
   const body={story:storyHtml,characters:charactersHtml,prompt:promptHtml,generate:generateHtml,instructions:instructionsHtml}[tab](s,true);
   const flag=s.needsReplan?'<span class="v35m-dirty warn">● 옵션 바뀜</span>':s.promptOverride?'<span class="v35m-dirty">● 수정됨</span>':'';
   return `<div class="v35m-top"><button type="button" class="iconbtn" id="cc-close" aria-label="닫기">←</button><div class="v35m-titles"><div class="v35m-title"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg>만화 스튜디오</div>${p?`<div class="v35m-sub">${esc(p.titleKo)}</div>`:''}</div>${flag}<div class="grow"></div>${quotaHtml(s)}<button type="button" class="iconbtn" id="cc-illustration" ${s.busy||!s.markdown?'disabled':''} aria-label="삽화로 전환" title="삽화로 전환">🖼</button></div>
-<div class="v35m-media">${canvasHtml(s,true)}${s.error?`<div class="v35m-error" role="alert">${esc(s.error)}</div>`:''}<div class="v35m-quick"><select class="v35m-chipselect accent" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 Full',[MODEL_CURATED]:'V5 Curated'},s.generation.model)}</select><select class="v35m-chipselect" id="cc-quality" aria-label="품질" ${d}>${opts({none:'품질 없음',light:'라이트',standard:'표준'},s.generation.v5QualityPreset)}</select><select class="v35m-chipselect" id="cc-q-size" aria-label="크기" ${d}>${sizeOpts(s)}</select></div></div>
+<div class="v35m-media">${canvasHtml(s,true)}${s.error?`<div class="v35m-error" role="alert">${esc(s.error)}</div>`:''}<div class="v35m-quick"><select class="v35m-chipselect accent" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 전체판',[MODEL_CURATED]:'V5 엄선판'},s.generation.model)}</select><select class="v35m-chipselect" id="cc-quality" aria-label="품질" ${d}>${opts({none:'품질 없음',light:'라이트',standard:'표준'},s.generation.v5QualityPreset)}</select><select class="v35m-chipselect" id="cc-q-size" aria-label="크기" ${d}>${sizeOpts(s)}</select></div></div>
 <div class="v35m-tabs"><div class="v35m-seg" role="tablist">${tabs.map(([k,l])=>`<button type="button" data-tab="${k}" class="${tab===k?'active':''}" role="tab" aria-selected="${tab===k}" ${d}>${l}${k==='prompt'&&s.promptOverride?'<i class="dot"></i>':''}</button>`).join('')}</div></div>
 <div class="v35m-scroll" data-scroll="m"><fieldset ${d}>${body}</fieldset></div>
 ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:''}
@@ -14418,7 +14423,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
     })();
     function cspComicInstructionsHtml() {
         const g=getGlobalSettings();
-        return `<p class="muted">만화 전용 지침이야. 삽화 지침과 독립적으로 저장되고, 두 지침을 합쳐 분석 API에 한 번 요청해. JSON 출력 계약은 코드가 따로 붙여줘.</p><label>만화 디렉터 지침<textarea id="cc-director" rows="18">${escapeHtml(g.comicDirectorInstruction||CSP_COMIC_DIRECTOR)}</textarea></label><label>NAI V5 만화 작성 지침<textarea id="cc-renderer" rows="14">${escapeHtml(g.comicRendererInstruction||CSP_COMIC_RENDERER)}</textarea></label><div class="row"><button id="cc-save-instructions">지침 저장</button><button id="cc-reset-instructions">만화 기본 지침 복원</button></div>`;
+        return `<p class="muted">만화 전용 지침이야. 삽화 지침과 독립적으로 저장되고, 두 지침을 합쳐 분석 API에 한 번 요청해. JSON 출력 계약은 코드가 따로 붙여줘.</p><label>만화 디렉터 지침<textarea id="cc-director" rows="18">${escapeHtml(g.comicDirectorInstruction||CSP_COMIC_DIRECTOR)}</textarea></label><label>노벨AI V5 만화 작성 지침<textarea id="cc-renderer" rows="14">${escapeHtml(g.comicRendererInstruction||CSP_COMIC_RENDERER)}</textarea></label><div class="row"><button id="cc-save-instructions">지침 저장</button><button id="cc-reset-instructions">만화 기본 지침 복원</button></div>`;
     }
     function cspComicSharedThemeCss() {
         // v35 스타일시트는 고정 문자열이고 테마 전환은 :host 클래스만 바꾸므로 한 번만 추출한다.
@@ -14450,7 +14455,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
     }
     function cspComicQuotaHtml(s) {
         if(!isNaiV5Model(s.generation.model))return '';
-        return '<button type="button" class="comic-quota" id="cc-quota" title="NAI 할당량과 Anlas 새로고침"><span class="cq-label">V5 할당량</span><span class="cq-track" role="progressbar" aria-label="NAI V5 남은 할당량" aria-valuemin="0" aria-valuemax="100"><i class="cq-fill"></i></span><b class="cq-pct">…</b><span class="cq-anlas">Anlas …</span></button>';
+        return '<button type="button" class="comic-quota" id="cc-quota" title="노벨AI 할당량과 안라스 새로고침"><span class="cq-label">V5 할당량</span><span class="cq-track" role="progressbar" aria-label="노벨AI V5 남은 할당량" aria-valuemin="0" aria-valuemax="100"><i class="cq-fill"></i></span><b class="cq-pct">…</b><span class="cq-anlas">안라스 …</span></button>';
     }
     function cspComicPaintQuota(s) {
         if(cspComicSession!==s)return;
@@ -14465,11 +14470,11 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         el.classList.toggle('is-empty',known&&percent===0);
         el.disabled=!!s.comicQuotaRequest;el.setAttribute('aria-busy',String(!!s.comicQuotaRequest));
         if(connected&&known&&!s.comicQuotaError)track.setAttribute('aria-valuenow',String(percent));else track.removeAttribute('aria-valuenow');
-        if(!connected){pct.textContent='미연결';anlas.textContent='NAI 토큰 필요';el.title='설정에서 NAI 토큰을 입력해줘.';return;}
+        if(!connected){pct.textContent='미연결';anlas.textContent='노벨AI 인증 토큰 필요';el.title='설정에서 노벨AI 인증 토큰을 입력해줘.';return;}
         if(s.comicQuotaError){pct.textContent='조회 실패';anlas.textContent=account?'마지막 조회값':'';el.title=s.comicQuotaError+' · 눌러서 다시 조회';return;}
         pct.textContent=known?Math.round(percent)+'%':quota.status==='not_applicable'?'없음':s.comicQuotaRequest?'확인 중':'확인 불가';
-        anlas.textContent=account?'Anlas '+Number(account.total||0).toLocaleString():'Anlas …';
-        el.title=(known?`V5 남은 할당량 ${Math.round(percent)}%`:quota.status==='not_applicable'?'현재 구독의 V5 할당량 없음':'V5 할당량 확인 중')+(account?` · Anlas ${Number(account.total||0).toLocaleString()}`:'')+' · 클릭해서 새로고침';
+        anlas.textContent=account?'안라스 '+Number(account.total||0).toLocaleString():'안라스 …';
+        el.title=(known?`V5 남은 할당량 ${Math.round(percent)}%`:quota.status==='not_applicable'?'현재 구독의 V5 할당량 없음':'V5 할당량 확인 중')+(account?` · 안라스 ${Number(account.total||0).toLocaleString()}`:'')+' · 클릭해서 새로고침';
     }
     async function cspComicRefreshQuota(s,{force=false}={}) {
         if(cspComicSession!==s||!cspComicHost||!isNaiV5Model(s.generation.model))return;
@@ -15058,7 +15063,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         const list = m.sources.length ? m.sources.map((source, i) => `<button type="button" draggable="true" class="mix-source ${source.id===selected?.id?'on':''}" data-mix-source="${escapeHtml(source.id)}" data-mix-source-drag="${escapeHtml(source.id)}"><img data-mix-source-thumb="${escapeHtml(source.id)}" alt=""><span><b>생성 #${m.sources.length-i}</b><small>${escapeHtml(formatGalleryDate(source.createdAt) || '')} · ${source.width||'?'}×${source.height||'?'}</small><small>드래그: 원본 전체 배정</small>${source.missing?'<em>원본 누락</em>':''}</span></button>`).join('') : '<div class="empty-mini"><b>보관된 만화가 없어</b><span>이 씬에서 만화를 생성하면 원본을 별도 보관해.</span></div>';
         if (!selected) return `<div class="mix-library-list">${list}</div>`;
         const splits = (selected.splits || []).map((v,i) => `<button type="button" class="mix-split-line ${m.splitSelection===i?'on':''}" style="top:${(v*100).toFixed(3)}%" data-mix-split="${i}" title="드래그해서 분리선 이동"><span>${i+1}</span></button>`).join('');
-        const regions = `<button type="button" draggable="true" class="mix-cut-add" data-mix-whole="${escapeHtml(selected.id)}" data-mix-source-drag="${escapeHtml(selected.id)}"><span class="mix-cut-thumb"><img data-mix-source-thumb="${escapeHtml(selected.id)}" alt="원본 전체"></span><b>원본 전체 배정</b><small>${selected.width}×${selected.height}px · 클릭/드래그</small></button>`+cspMixerRegions(selected).map((r,i) => `<button type="button" draggable="true" class="mix-cut-add" data-mix-add-cut="${i}" data-mix-region-drag="${escapeHtml(selected.id)}:${i}"><span class="mix-cut-thumb"><img data-mix-region-thumb="${escapeHtml(selected.id)}:${i}" alt="${i+1}컷"></span><b>${i+1}컷 배정</b><small>${Math.round(r.y*100)}–${Math.round((r.y+r.h)*100)}% · 클릭/드래그</small></button>`).join('');
+        const regions = `<button type="button" draggable="true" class="mix-cut-add" data-mix-whole="${escapeHtml(selected.id)}" data-mix-source-drag="${escapeHtml(selected.id)}"><span class="mix-cut-thumb"><img data-mix-source-thumb="${escapeHtml(selected.id)}" alt="원본 전체"></span><b>원본 전체 배정</b><small>${selected.width}×${selected.height}px · 눌러서 선택하거나 끌어서 이동</small></button>`+cspMixerRegions(selected).map((r,i) => `<button type="button" draggable="true" class="mix-cut-add" data-mix-add-cut="${i}" data-mix-region-drag="${escapeHtml(selected.id)}:${i}"><span class="mix-cut-thumb"><img data-mix-region-thumb="${escapeHtml(selected.id)}:${i}" alt="${i+1}컷"></span><b>${i+1}컷 배정</b><small>${Math.round(r.y*100)}–${Math.round((r.y+r.h)*100)}% · 눌러서 선택하거나 끌어서 이동</small></button>`).join('');
         return `<div class="mix-library-list">${list}</div><div class="mix-split-editor"><div class="mix-section-head"><b>자동/수동 분리</b><span class="grow"></span><button class="btn tiny" id="mix-auto-split">자동 감지</button><button class="btn tiny" id="mix-add-split">선 추가</button><button class="btn tiny danger" id="mix-delete-split" ${m.splitSelection<0?'disabled':''}>선 삭제</button><button class="btn tiny" id="mix-reset-split">전체 1컷</button></div><div class="mix-original"><img data-mix-source-image="${escapeHtml(selected.id)}" alt="분리할 원본">${splits}</div><p class="help">분리선을 드래그해 조정해. 선 추가는 가장 넓은 영역의 가운데에 넣어.</p></div><div class="mix-cut-shelf">${regions}</div>`;
     }
 
@@ -15096,7 +15101,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         const page=`<section class="blk"><div class="blk-title">페이지</div><div class="field"><label>레이아웃</label><select class="select" id="mix-layout"><option value="vertical" ${p.page.layout==='vertical'?'selected':''}>세로 1열 웹툰</option><option value="grid2" ${p.page.layout==='grid2'?'selected':''}>가로 2분할</option><option value="grid3" ${p.page.layout==='grid3'?'selected':''}>가로 3분할</option><option value="asymmetric" ${p.page.layout==='asymmetric'?'selected':''}>비대칭 (첫 컷 넓게)</option><option value="free" ${p.page.layout==='free'?'selected':''}>자유형</option></select></div><div class="grid2"><div class="field"><label>페이지 너비</label><input class="input" id="mix-page-width" type="number" min="320" max="4096" value="${p.page.width}"></div><div class="field"><label>자유형 높이</label><input class="input" id="mix-page-height" type="number" min="320" max="8192" value="${p.page.height}" ${p.page.layout==='free'?'':'disabled'}></div><div class="field"><label>컷 간격</label><input class="input" id="mix-page-gap" type="number" min="0" max="100" value="${p.page.gap}"></div><div class="field"><label>바깥 여백</label><input class="input" id="mix-page-padding" type="number" min="0" max="200" value="${p.page.padding}"></div><div class="field"><label>배경색</label><input class="input color" id="mix-page-bg" type="color" value="${p.page.background}"></div><div class="field"><label>기본 테두리</label><input class="input" id="mix-page-border" type="number" min="0" max="40" value="${p.page.borderWidth}"></div></div></section>`;
         if(!c)return page+'<div class="empty-mini"><b>컷을 선택해줘</b><span>크기와 크롭 속성을 여기서 바꿀 수 있어.</span></div>';
         const crop=c.crop;
-        return `${page}<section class="blk"><div class="blk-title">선택한 컷 <span class="badge accent">${escapeHtml(c.label||'컷')}</span></div><div class="row2"><button class="btn" id="mix-duplicate-cut">⧉ 복제</button><button class="btn danger" id="mix-delete-cut">삭제</button></div><div class="grid2"><div class="field"><label>컷 높이</label><input class="input" id="mix-cut-height" type="number" min="80" max="2400" value="${c.height}"></div><div class="field"><label>컷 너비 %</label><input class="input" id="mix-cut-width" type="number" min="20" max="100" value="${c.widthPct}"></div></div><div class="field"><label>이미지 배치</label><select class="select" id="mix-cut-fit"><option value="contain" ${c.fit==='contain'?'selected':''}>비율 유지</option><option value="cover" ${c.fit==='cover'?'selected':''}>채우기</option><option value="manual" ${c.fit==='manual'?'selected':''}>수동 크롭</option></select></div><div class="grid2"><div class="field"><label>확대 ${c.zoom.toFixed(2)}×</label><input id="mix-cut-zoom" type="range" min="0.25" max="5" step="0.05" value="${c.zoom}"></div><div class="field"><label>테두리</label><input class="input" id="mix-cut-border" type="number" min="0" max="40" value="${c.borderWidth==null?p.page.borderWidth:c.borderWidth}"></div><div class="field"><label>가로 이동</label><input id="mix-cut-offset-x" type="range" min="-200" max="200" value="${c.offsetX}"></div><div class="field"><label>세로 이동</label><input id="mix-cut-offset-y" type="range" min="-200" max="200" value="${c.offsetY}"></div></div><details class="fold"><summary class="slotline"><b>원본 크롭 영역</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>X %</label><input class="input" id="mix-crop-x" type="number" min="0" max="99" step="0.1" value="${(crop.x*100).toFixed(1)}"></div><div class="field"><label>Y %</label><input class="input" id="mix-crop-y" type="number" min="0" max="99" step="0.1" value="${(crop.y*100).toFixed(1)}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-crop-w" type="number" min="1" max="100" step="0.1" value="${(crop.w*100).toFixed(1)}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-crop-h" type="number" min="1" max="100" step="0.1" value="${(crop.h*100).toFixed(1)}"></div></div></details>${p.page.layout==='free'?`<details class="fold" open><summary class="slotline"><b>자유형 위치/크기</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>X %</label><input class="input" id="mix-free-x" type="number" min="0" max="100" value="${c.xPct}"></div><div class="field"><label>Y %</label><input class="input" id="mix-free-y" type="number" min="0" max="100" value="${c.yPct}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-free-w" type="number" min="5" max="100" value="${c.freeWidthPct}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-free-h" type="number" min="5" max="100" value="${c.freeHeightPct}"></div></div></details>`:''}</section>`;
+        return `${page}<section class="blk"><div class="blk-title">선택한 컷 <span class="badge accent">${escapeHtml(c.label||'컷')}</span></div><div class="row2"><button class="btn" id="mix-duplicate-cut">⧉ 복제</button><button class="btn danger" id="mix-delete-cut">삭제</button></div><div class="grid2"><div class="field"><label>컷 높이</label><input class="input" id="mix-cut-height" type="number" min="80" max="2400" value="${c.height}"></div><div class="field"><label>컷 너비 %</label><input class="input" id="mix-cut-width" type="number" min="20" max="100" value="${c.widthPct}"></div></div><div class="field"><label>이미지 배치</label><select class="select" id="mix-cut-fit"><option value="contain" ${c.fit==='contain'?'selected':''}>비율 유지</option><option value="cover" ${c.fit==='cover'?'selected':''}>채우기</option><option value="manual" ${c.fit==='manual'?'selected':''}>수동 크롭</option></select></div><div class="grid2"><div class="field"><label>확대 ${c.zoom.toFixed(2)}×</label><input id="mix-cut-zoom" type="range" min="0.25" max="5" step="0.05" value="${c.zoom}"></div><div class="field"><label>테두리</label><input class="input" id="mix-cut-border" type="number" min="0" max="40" value="${c.borderWidth==null?p.page.borderWidth:c.borderWidth}"></div><div class="field"><label>가로 이동</label><input id="mix-cut-offset-x" type="range" min="-200" max="200" value="${c.offsetX}"></div><div class="field"><label>세로 이동</label><input id="mix-cut-offset-y" type="range" min="-200" max="200" value="${c.offsetY}"></div></div><details class="fold"><summary class="slotline"><b>원본 크롭 영역</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>가로 위치 (%)</label><input class="input" id="mix-crop-x" type="number" min="0" max="99" step="0.1" value="${(crop.x*100).toFixed(1)}"></div><div class="field"><label>세로 위치 (%)</label><input class="input" id="mix-crop-y" type="number" min="0" max="99" step="0.1" value="${(crop.y*100).toFixed(1)}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-crop-w" type="number" min="1" max="100" step="0.1" value="${(crop.w*100).toFixed(1)}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-crop-h" type="number" min="1" max="100" step="0.1" value="${(crop.h*100).toFixed(1)}"></div></div></details>${p.page.layout==='free'?`<details class="fold" open><summary class="slotline"><b>자유형 위치/크기</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>가로 위치 (%)</label><input class="input" id="mix-free-x" type="number" min="0" max="100" value="${c.xPct}"></div><div class="field"><label>세로 위치 (%)</label><input class="input" id="mix-free-y" type="number" min="0" max="100" value="${c.yPct}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-free-w" type="number" min="5" max="100" value="${c.freeWidthPct}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-free-h" type="number" min="5" max="100" value="${c.freeHeightPct}"></div></div></details>`:''}</section>`;
     }
 
     function cspMixerPropertiesHtml(s){let html=cspMixerPropertiesHtmlRaw(s);for(const id of ['mix-page-gap','mix-cut-width','mix-cut-height','mix-free-w','mix-free-h'])html=html.replace(new RegExp(`<div class="field"><label>[^<]*</label><input[^>]*id="${id}"[^>]*></div>`,'g'),'');return html.replace(/<div class="grid2"><\/div>/g,'')}
@@ -15105,7 +15110,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
 
     function cspMixerPcHtml(s){const m=s.mixer;return `<div class="veil"><div class="v35-app mix-app" role="dialog" aria-modal="true" aria-label="만화 컷 편집">${cspMixerTopHtml(s)}${m.remoteChanged?'<div class="mix-remote-warning">다른 탭에서 변경됨 · 프로젝트 목록에서 다시 불러오면 현재 미저장 변경은 사라져.</div>':''}<div class="mix-workspace"><aside class="mix-library" data-scroll="mix-library"><div class="mix-pane-title">씬 생성 결과 · 컷 보관함 <span class="badge">${m.sources.length}</span></div>${cspMixerSourceHtml(s)}</aside><main class="mix-center"><div class="mix-pane-title">편집 캔버스 <span class="help">드래그 또는 ↑↓로 순서 변경</span></div><div class="mix-canvas-scroll" data-scroll="mix-canvas">${cspMixerCanvasHtml(s)}</div></main><aside class="mix-properties" data-scroll="mix-properties"><div class="mix-pane-title">속성</div>${cspMixerPropertiesHtml(s)}</aside></div><div class="bottom mix-bottom"><span class="statusline ${s.error?'err':''}">${escapeHtml(s.error||s.notice||'')}</span><div class="grow"></div><button class="btn" id="mix-export" ${m.project.cuts.length?'':'disabled'}>PNG 내보내기</button><button class="btn primary" id="mix-apply" ${m.project.cuts.length?'':'disabled'}>채팅에 적용</button></div></div></div>`}
 
-    function cspMixerMobileHtml(s){const m=s.mixer,pane=m.mobilePane||'library';const body=pane==='library'?cspMixerSourceHtml(s):pane==='canvas'?cspMixerCanvasHtml(s):cspMixerPropertiesHtml(s);return `<div class="mix-mobile">${cspMixerTopHtml(s,true)}<div class="mix-mobile-tabs"><button data-mix-pane="library" class="${pane==='library'?'on':''}">보관함</button><button data-mix-pane="canvas" class="${pane==='canvas'?'on':''}">캔버스 <span>${m.project.cuts.length}</span></button><button data-mix-pane="properties" class="${pane==='properties'?'on':''}">속성</button></div><div class="mix-mobile-body ${pane}" data-scroll="mix-mobile">${body}</div>${s.error?`<div class="v35m-error">${escapeHtml(s.error)}</div>`:''}<div class="mix-mobile-actions"><button class="btn" id="mix-export" ${m.project.cuts.length?'':'disabled'}>PNG</button><button class="btn primary" id="mix-apply" ${m.project.cuts.length?'':'disabled'}>채팅에 적용</button></div></div>`}
+    function cspMixerMobileHtml(s){const m=s.mixer,pane=m.mobilePane||'library';const body=pane==='library'?cspMixerSourceHtml(s):pane==='canvas'?cspMixerCanvasHtml(s):cspMixerPropertiesHtml(s);return `<div class="mix-mobile">${cspMixerTopHtml(s,true)}<div class="mix-mobile-tabs"><button data-mix-pane="library" class="${pane==='library'?'on':''}">보관함</button><button data-mix-pane="canvas" class="${pane==='canvas'?'on':''}">캔버스 <span>${m.project.cuts.length}</span></button><button data-mix-pane="properties" class="${pane==='properties'?'on':''}">속성</button></div><div class="mix-mobile-body ${pane}" data-scroll="mix-mobile">${body}</div>${s.error?`<div class="v35m-error">${escapeHtml(s.error)}</div>`:''}<div class="mix-mobile-actions"><button class="btn" id="mix-export" ${m.project.cuts.length?'':'disabled'}>이미지 저장</button><button class="btn primary" id="mix-apply" ${m.project.cuts.length?'':'disabled'}>채팅에 적용</button></div></div>`}
 
     function cspMixerCss(){return `
 .mix-app{width:min(100%,1560px)!important;height:min(100%,920px)!important}.mix-project-name{width:min(300px,28vw);height:30px;padding:0 9px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2)}.mix-project-select{max-width:240px}.mix-workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,320px) minmax(360px,1fr) minmax(280px,340px)}.mix-library,.mix-properties{min-height:0;overflow:auto;padding:10px;background:var(--sf);overscroll-behavior:contain}.mix-library{border-right:1px solid var(--line)}.mix-properties{border-left:1px solid var(--line)}.mix-center{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--sf2)}.mix-pane-title{height:34px;display:flex;align-items:center;gap:6px;font-size:12px;font-weight:650}.mix-library-list{display:flex;gap:7px;overflow-x:auto;padding-bottom:8px}.mix-source{width:148px;min-width:148px;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--sf2);color:var(--tx);text-align:left}.mix-source.on{border-color:var(--ac);box-shadow:0 0 0 2px var(--soft)}.mix-source>img{width:100%;height:82px;display:block;object-fit:cover;border-radius:6px;background:var(--sf3)}.mix-source>span{display:flex;flex-direction:column;padding:4px 2px 1px}.mix-source b{font-size:11.5px}.mix-source small{font-size:10px;color:var(--tx3)}.mix-source em{font-size:10px;color:var(--danger);font-style:normal}.mix-split-editor{display:flex;flex-direction:column;gap:6px;padding:9px 0;border-top:1px solid var(--line2)}.mix-section-head{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.mix-original{position:relative;max-height:330px;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:#111}.mix-original>img{width:100%;height:auto;display:block}.mix-split-line{position:absolute;left:0;right:0;height:7px;transform:translateY(-50%);padding:0;border:0;background:rgba(255,60,90,.82);cursor:ns-resize;touch-action:none}.mix-split-line.on{background:#ffd54a;box-shadow:0 0 0 2px rgba(0,0,0,.45)}.mix-split-line span{position:absolute;right:3px;top:-9px;width:18px;height:18px;border-radius:9px;background:inherit;color:#111;font-size:10px;font-weight:700}.mix-cut-shelf{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.mix-cut-add{min-width:0;padding:5px;border:1px solid var(--line);border-radius:9px;background:var(--sf2);color:var(--tx);display:flex;flex-direction:column;text-align:left}.mix-cut-thumb{height:76px;overflow:hidden;border-radius:6px;background:var(--sf3)}.mix-cut-thumb img{width:100%;height:100%;object-fit:cover}.mix-cut-add b{font-size:11px;margin-top:3px}.mix-cut-add small{font-size:9.5px;color:var(--tx3)}.mix-canvas-scroll{flex:1;min-height:0;overflow:auto;padding:18px;display:flex;align-items:flex-start;justify-content:center}.mix-page{width:min(100%,760px);min-height:420px;padding:10px;display:flex;flex-direction:column;align-items:center;gap:var(--mix-gap);background:var(--mix-page-bg);box-shadow:0 6px 30px rgba(0,0,0,.28)}.mix-page.grid2,.mix-page.grid3,.mix-page.asymmetric{display:grid;align-items:stretch}.mix-page.grid2,.mix-page.asymmetric{grid-template-columns:repeat(2,minmax(0,1fr))}.mix-page.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}.mix-page.asymmetric>.mix-canvas-cut:first-child{grid-column:1/-1}.mix-page.free{position:relative;display:block;aspect-ratio:var(--mix-ratio);min-height:0}.mix-canvas-cut{position:relative;width:var(--mix-w);height:var(--mix-h);min-height:70px;overflow:hidden;border:2px solid transparent;background:#222;cursor:pointer;touch-action:none}.mix-page.grid2 .mix-canvas-cut,.mix-page.grid3 .mix-canvas-cut,.mix-page.asymmetric .mix-canvas-cut{width:100%;height:var(--mix-h)}.mix-page.free .mix-canvas-cut{position:absolute;left:var(--mix-x);top:var(--mix-y);width:var(--mix-fw);height:var(--mix-fh)}.mix-canvas-cut.on{border-color:var(--ac);box-shadow:0 0 0 3px var(--soft)}.mix-canvas-cut.dragging{opacity:.45}.mix-canvas-cut img{width:100%;height:100%;display:block;object-fit:cover}.mix-cut-no{position:absolute;left:5px;top:5px;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:rgba(0,0,0,.72);color:#fff;font-size:11px}.mix-cut-actions{position:absolute;right:5px;top:5px;display:flex;gap:3px}.mix-cut-actions button{width:25px;height:25px;padding:0;border:1px solid rgba(255,255,255,.2);border-radius:6px;background:rgba(0,0,0,.7);color:#fff}.mix-canvas-empty{margin:auto;min-height:260px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--tx3)}.mix-canvas-empty b{color:var(--tx2)}.mix-properties>.blk{display:flex;flex-direction:column;gap:10px;padding:10px 0;border-bottom:1px solid var(--line2)}.mix-properties input[type=range]{width:100%}.mix-properties .input.color{padding:3px}.mix-remote-warning{padding:6px 12px;background:color-mix(in srgb,var(--warn) 15%,var(--sf));color:var(--warn);font-size:11px}.mix-mobile{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg)}.mix-mobile-top{min-height:52px;display:flex;align-items:center;gap:4px;padding:4px 6px;background:var(--sf);border-bottom:1px solid var(--line)}.mix-mobile-top .mix-project-select,.mix-mobile-top #mix-new,.mix-mobile-top #mix-redo{display:none}.mix-mobile-top .mix-project-name{flex:1;width:auto}.mix-mobile-top .btn{height:38px;padding:0 8px}.mix-mobile-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:6px;background:var(--sf)}.mix-mobile-tabs button{height:36px;border:0;border-radius:8px;background:transparent;color:var(--tx3)}.mix-mobile-tabs button.on{background:var(--sf3);color:var(--tx);font-weight:650}.mix-mobile-body{flex:1;min-height:0;overflow:auto;padding:10px}.mix-mobile-body.canvas{display:flex;background:var(--sf2)}.mix-mobile-body.canvas .mix-page{margin:auto}.mix-mobile-body.properties>.blk{display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--sf);margin-bottom:8px}.mix-mobile-actions{display:flex;gap:7px;padding:8px 10px max(10px,env(safe-area-inset-bottom,0px));background:var(--sf);border-top:1px solid var(--line)}.mix-mobile-actions .btn{height:44px;flex:1}@media(max-width:1100px){.mix-workspace{grid-template-columns:260px minmax(320px,1fr) 290px}}`}
@@ -15133,7 +15138,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
             layoutField.insertAdjacentElement('afterend',presets);
         }
         const slotHost=root.querySelector('.mix-center .mix-pane-title')||root.querySelector('.mix-mobile-body.canvas');
-        if(slotHost&&!slotHost.querySelector('.mix-slot-controls')){const controls=document.createElement('div');controls.className='mix-slot-controls';controls.innerHTML=`<label for="mix-slot-count"><b>최종 컷 수</b></label><input class="input" id="mix-slot-count" type="number" min="1" max="24" value="${m.project.cuts.length}"><button type="button" class="btn" id="mix-restore-slots" ${m.project.removedSlots?.length?'':'disabled'}>줄인 슬롯 복구 ${m.project.removedSlots?.length?`(${m.project.removedSlots.length})`:''}</button><span class="help">보관함→슬롯 배정 · 슬롯 드래그=이미지 교체 · Shift+드래그=순서 변경</span>`;if(slotHost.classList.contains('mix-pane-title')){slotHost.style.height='auto';slotHost.style.minHeight='44px';slotHost.style.flexWrap='wrap';slotHost.appendChild(controls)}else slotHost.prepend(controls);controls.querySelector('#mix-slot-count').addEventListener('change',e=>cspMixerSetSlotCount(s,e.target.value));controls.querySelector('#mix-restore-slots').addEventListener('click',()=>cspMixerRestoreRemovedSlots(s));}
+        if(slotHost&&!slotHost.querySelector('.mix-slot-controls')){const controls=document.createElement('div');controls.className='mix-slot-controls';controls.innerHTML=`<label for="mix-slot-count"><b>최종 컷 수</b></label><input class="input" id="mix-slot-count" type="number" min="1" max="24" value="${m.project.cuts.length}"><button type="button" class="btn" id="mix-restore-slots" ${m.project.removedSlots?.length?'':'disabled'}>줄인 슬롯 복구 ${m.project.removedSlots?.length?`(${m.project.removedSlots.length})`:''}</button><span class="help">보관함→슬롯 배정 · 슬롯 드래그=이미지 교체 · 시프트 키를 누르고 끌면 순서 변경</span>`;if(slotHost.classList.contains('mix-pane-title')){slotHost.style.height='auto';slotHost.style.minHeight='44px';slotHost.style.flexWrap='wrap';slotHost.appendChild(controls)}else slotHost.prepend(controls);controls.querySelector('#mix-slot-count').addEventListener('change',e=>cspMixerSetSlotCount(s,e.target.value));controls.querySelector('#mix-restore-slots').addEventListener('click',()=>cspMixerRestoreRemovedSlots(s));}
         const allSlotsAssigned=m.project.cuts.length>0&&m.project.cuts.every(c=>c.sourceId);['mix-export','mix-apply'].forEach(id=>{const button=root.getElementById(id);if(button)button.disabled=!allSlotsAssigned});
         const selected=m.project.cuts.find(c=>c.id===m.selectedCutId);
         if(selected){
