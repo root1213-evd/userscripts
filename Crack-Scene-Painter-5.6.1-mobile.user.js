@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.11
+// @version      5.7.12
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.11: 장면 기록의 장수 제한은 해제하고 여러 장 생성은 기존 자동 배치 방식으로 복원했습니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.12: 외부 이미지 링크 편집 시 삽화 위치를 유지하고 기록별로 위치를 변경할 수 있습니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.11';
+    const CSP_VERSION = '5.7.12';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -2992,6 +2992,7 @@ director.lightingIntent:
     function compactHistoryItemForStorage(item = {}) {
         const compact = {};
         if (item.outputKind) compact.outputKind = item.outputKind;
+        if (item.placementAnchor) compact.placementAnchor = item.placementAnchor;
         if (Number.isInteger(item.paragraphIndex) && item.paragraphIndex >= 0) compact.paragraphIndex = item.paragraphIndex;
         if (item.imageId) compact.imageId = item.imageId;
         // IndexedDB로 아직 옮기지 못한(imageId 없는) 예전 data URL은 유일한 사본이라 남긴다. blob URL은 새로고침 후 깨지므로 버린다.
@@ -3272,10 +3273,11 @@ director.lightingIntent:
         return item;
     }
 
-    async function commitGeneratedImageReroll({ messageKey, record, imageUrl, plan, promptState, settings, box = null, mode = 'nai', roomId = getRoomId() }) {
+    async function commitGeneratedImageReroll({ messageKey, record, imageUrl, placementSource = null, plan, promptState, settings, box = null, mode = 'nai', roomId = getRoomId() }) {
         if (!messageKey || !record) throw new Error('리롤 기록을 찾지 못했어요.');
         if (!imageUrl) throw new Error('리롤 이미지 결과가 비어 있어요.');
-        const currentHistoryItem = await appendSceneHistoryImage(messageKey, record, imageUrl, roomId, plan?.insertAfterParagraph ?? record.paragraphIndex);
+        const currentHistoryItem = await appendSceneHistoryImage(messageKey, record, imageUrl, roomId, placementSource?.paragraphIndex ?? plan?.insertAfterParagraph ?? record.paragraphIndex);
+        if (placementSource?.placementAnchor) currentHistoryItem.placementAnchor = placementSource.placementAnchor;
         const finalPlan = Object.assign({}, plan || record.plan || {});
         const finalCharPrompts = Array.isArray(promptState?.charPrompts) ? promptState.charPrompts : [];
 
@@ -3350,13 +3352,110 @@ director.lightingIntent:
             : !saved?.imageId && saved?.imageUrl === item.imageUrl && saved?.createdAt === item.createdAt;
     }
 
-    async function getInlineScenePlacements(record) {
+    function sceneAnchorText(node) {
+        const clone = node.cloneNode(true);
+        stripNonSceneNodes(clone);
+        clone.querySelectorAll('a[href]').forEach(link => {
+            const href = link.getAttribute('href') || '';
+            if (link.querySelector('img') || /^https?:\/\//i.test(link.textContent.trim()) ||
+                /\.(?:png|jpe?g|gif|webp|avif)(?:[?#]|$)/i.test(href)) link.remove();
+        });
+        // Strip URLs per text node so a URL at a paragraph boundary cannot swallow the next paragraph.
+        const stripUrls = parent => {
+            for (const child of parent.childNodes) {
+                if (child.nodeType === 3) {
+                    child.nodeValue = child.nodeValue.replace(/!?\[[^\]]*\]\(https?:\/\/[^)\s]+\)|<?https?:\/\/[^\s<>]+>?/gi, '');
+                } else if (child.nodeType === 1) stripUrls(child);
+            }
+        };
+        stripUrls(clone);
+        return clone.textContent.replace(/\s+/g, ' ').trim();
+    }
+
+    function sceneBlockKeys(blocks) {
+        return blocks.map(block => {
+            const text = sceneAnchorText(block);
+            return text ? hashText(text) : '';
+        });
+    }
+
+    // Store the text on both sides of the gap. Media-only blocks can disappear during editing.
+    function makeScenePlacementAnchor(keys, index) {
+        const boundary = Math.min(Math.max(-1, index), keys.length - 1);
+        let left = boundary, right = boundary + 1;
+        while (left >= 0 && !keys[left]) left--;
+        while (right < keys.length && !keys[right]) right++;
+        if (left < 0 && right === keys.length) return null;
+        return { left: keys[left] || '', right: keys[right] || '', offset: boundary - left };
+    }
+
+    function resolveScenePlacement(keys, index, anchor) {
+        if (!anchor || !keys.length) return index;
+        let bestIndex = index, bestScore = 0, bestDistance = Infinity;
+        // When text repeats, prefer the matching pair nearest the original boundary.
+        for (let left = -1; left < keys.length;) {
+            let right = left + 1;
+            while (right < keys.length && !keys[right]) right++;
+            const leftMatch = !!anchor.left && keys[left] === anchor.left;
+            const rightMatch = !!anchor.right && keys[right] === anchor.right;
+            const score = Number(leftMatch) + Number(rightMatch);
+            if (score) {
+                const position = leftMatch || !anchor.left
+                    ? Math.min(left + anchor.offset, right - 1) : right - 1;
+                const distance = Math.abs(position - index);
+                if (score > bestScore || (score === bestScore && distance < bestDistance)) {
+                    bestIndex = position;
+                    bestScore = score;
+                    bestDistance = distance;
+                }
+            }
+            left = right;
+        }
+        return bestIndex;
+    }
+
+    function chooseInlineScenePlacement(markdown, key, item) {
+        const roomId = getRoomId();
+        const blocks = getInsertableContentBlocks(markdown);
+        const keys = sceneBlockKeys(blocks);
+        if (!keys.some(Boolean)) { showToast('위치를 선택할 문단이 없습니다.'); return; }
+        const dialog = document.createElement('dialog');
+        dialog.style.cssText = 'max-width:min(90vw,28rem);box-sizing:border-box;border:0;border-radius:12px;padding:16px;color:#eee;background:#202128';
+        dialog.innerHTML = '<form method="dialog"><label>삽화를 표시할 위치<select style="display:block;max-width:100%;margin:12px 0"></select></label><button value="cancel">취소</button> <button value="save">이 위치에 고정</button></form>';
+        const select = dialog.querySelector('select');
+        select.add(new Option('첫 문단 앞', '-1'));
+        blocks.forEach((block, i) => {
+            if (keys[i]) select.add(new Option(`${i + 1}번째 문단 뒤 · ${(block.textContent || '').trim().slice(0, 52)}`, String(i)));
+        });
+        const pos = resolveScenePlacement(keys, item.paragraphIndex ?? 0, item.placementAnchor);
+        select.value = String(pos);
+        if (select.selectedIndex < 0) select.selectedIndex = 0;
+        dialog.addEventListener('close', async () => {
+            dialog.remove();
+            if (dialog.returnValue !== 'save' || roomId !== getRoomId()) return;
+            const records = getSceneRecords(roomId), record = records[key];
+            const live = record?.history?.find(entry => matchesSceneHistoryItem(entry, item));
+            if (!live) return;
+            const position = Number(select.value);
+            live.paragraphIndex = Math.max(0, position);
+            live.placementAnchor = makeScenePlacementAnchor(keys, position);
+            saveSceneRecords(records, { roomId, skipPromptArchiveWrite: true });
+            if (markdown.isConnected && getMessageKey(markdown) === key) await refreshInlineSceneImages(key, null, record, '', markdown);
+        }, { once: true });
+        document.body.append(dialog);
+        dialog.showModal();
+    }
+
+    async function getInlineScenePlacements(record, keys = null) {
         return Promise.all(record.history.map(async item => {
-            if (Number.isInteger(item.paragraphIndex) && item.paragraphIndex >= 0) return item.paragraphIndex;
+            if (Number.isInteger(item.paragraphIndex) && item.paragraphIndex >= 0) {
+                return keys ? resolveScenePlacement(keys, item.paragraphIndex, item.placementAnchor) : item.paragraphIndex;
+            }
             const archive = item.promptArchiveId
                 ? await getRecordPromptArchive({ promptArchiveId: item.promptArchiveId })
                 : null;
-            return archive?.plan?.insertAfterParagraph ?? record.paragraphIndex ?? 0;
+            const index = archive?.plan?.insertAfterParagraph ?? record.paragraphIndex ?? 0;
+            return keys ? resolveScenePlacement(keys, index, item.placementAnchor) : index;
         }));
     }
 
@@ -3369,16 +3468,31 @@ director.lightingIntent:
         target.__cspImageRefresh = refresh;
         const history = normalizeSceneRecordHistory(record, messageKey)?.history || [];
         const currentIndex = clampHistoryIndex(record);
-        const placements = await getInlineScenePlacements({ ...record, history });
+        const blocks = getInsertableContentBlocks(target);
+        const keys = sceneBlockKeys(blocks);
+        const placements = await getInlineScenePlacements({ ...record, history }, keys);
         if (!target.isConnected || target.__cspImageRefresh !== refresh || getRoomId() !== roomId || getMessageKey(target) !== messageKey) return;
 
-        const blocks = getInsertableContentBlocks(target);
+        // Older records get their anchor the first time their message is displayed.
+        const records = getSceneRecords(roomId);
+        const liveHistory = records[messageKey]?.history;
+        let anchored = false;
+        history.forEach((item, index) => {
+            if (item.placementAnchor || !liveHistory) return;
+            const anchor = makeScenePlacementAnchor(keys, placements[index]);
+            if (!anchor) return;
+            const live = liveHistory.find(entry => matchesSceneHistoryItem(entry, item));
+            if (!live || live.placementAnchor) return;
+            item.placementAnchor = live.placementAnchor = anchor;
+            anchored = true;
+        });
+        if (anchored) saveSceneRecords(records, { roomId, skipPromptArchiveWrite: true });
         const maxIndex = Math.max(0, blocks.length - 1);
         const previous = Array.from(target.querySelectorAll(selector));
         const availableCards = previous.flatMap(group => Array.from(group.children));
         const groups = new Map();
         const cards = history.map((item, index) => {
-            const paragraphIndex = Math.max(0, Math.min(Math.trunc(Number(placements[index]) || 0), maxIndex));
+            const paragraphIndex = Math.max(-1, Math.min(Math.trunc(Number(placements[index]) || 0), maxIndex));
             let group = groups.get(paragraphIndex);
             if (!group) {
                 group = previous.find(el => Number(el.dataset.cspParagraphIndex) === paragraphIndex) || document.createElement('div');
@@ -3389,6 +3503,8 @@ director.lightingIntent:
                 const paragraph = blocks[paragraphIndex];
                 if (paragraph?.parentElement === target) {
                     if (paragraph.nextElementSibling !== group) paragraph.after(group);
+                } else if (paragraphIndex === -1 && blocks.length) {
+                    if (blocks[0].previousElementSibling !== group) blocks[0].before(group);
                 } else if (group.parentElement !== target) target.append(group);
                 groups.set(paragraphIndex, group);
             }
@@ -5485,13 +5601,21 @@ director.lightingIntent:
     function getMessageKey(markdown) {
         const groupId = String(getMessageGroupContainer(markdown)?.getAttribute?.('data-message-group-id') || '').trim();
         if (groupId) return `msg_${hashText(groupId)}`;
-        const text = cleanMarkdownText(markdown);
+        const text = sceneAnchorText(markdown) || cleanMarkdownText(markdown);
         return `text_${hashText(text.slice(0, 4000))}`;
     }
 
     function migrateLegacyMessageRecord(records, markdown, checkLegacy = true) {
         const key = getMessageKey(markdown);
         if (!records || records[key]) return { key, record: records?.[key] || null, migrated: false };
+        if (key.startsWith('text_')) {
+            const originalKey = `text_${hashText(cleanMarkdownText(markdown).slice(0, 4000))}`;
+            if (records[originalKey]) {
+                records[key] = records[originalKey];
+                delete records[originalKey];
+                return { key, record: records[key], migrated: true };
+            }
+        }
         if (!checkLegacy) return { key, record: null, migrated: false };
         const legacyKey = getLegacyMessageKey(markdown);
         if (!legacyKey || !records[legacyKey]) return { key, record: null, migrated: false };
@@ -7282,7 +7406,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
         return `
             <button class="csp-image-menu-toggle" type="button" aria-label="삽화 더보기" aria-expanded="false"><span aria-hidden="true">⋯</span></button>
             <div class="csp-image-menu-panel">
-                <div class="csp-image-info-row">${action('info', 'ℹ️', '정보')}</div>
+                <div class="csp-image-info-row">${action('info', 'ℹ️', '정보')}${action('place', '↕', '위치 변경')}</div>
                 <div class="csp-image-action-row">
                     ${action('reroll', '↻', '리롤')}
                     ${action('edit', '⚙️', '리롤 설정')}
@@ -9624,6 +9748,7 @@ ${JSON.stringify(safePlan, null, 2)}
         };
 
         const currentHistoryItem = await appendSceneHistoryImage(messageKey, record, imageUrl, roomId);
+        if (blocks.length) currentHistoryItem.placementAnchor = makeScenePlacementAnchor(sceneBlockKeys(blocks), record.paragraphIndex);
         if (currentHistoryItem && supportsImageFolder() && getGlobalSettings().folderSaveEnabled && mode === 'nai' && String(imageUrl || '').startsWith('data:')) {
             try {
                 currentHistoryItem.folderFileName = await saveImageToChosenFolder(imageUrl, plan);
@@ -9724,7 +9849,8 @@ ${JSON.stringify(safePlan, null, 2)}
         const folderSaveBtn = target.closest('.csp-image-folder-save-btn');
         const rerollBtn = target.closest('.csp-image-reroll-btn');
         const clickedImage = target.closest('.csp-inline-scene-card > img');
-        const actionBtn = infoBtn || editBtn || downloadBtn || deleteBtn || folderSaveBtn || rerollBtn;
+        const placeBtn = target.closest('.csp-image-place-btn');
+        const actionBtn = placeBtn || infoBtn || editBtn || downloadBtn || deleteBtn || folderSaveBtn || rerollBtn;
 
         if (!actionBtn && clickedImage) {
             event.preventDefault();
@@ -9751,9 +9877,13 @@ ${JSON.stringify(safePlan, null, 2)}
         const box = actionBtn.closest('.csp-generated-scene-image');
         const card = actionBtn.closest('.csp-inline-scene-card');
         const index = Number(card?.dataset.cspHistoryIndex);
-        if (!Number.isInteger(index) || !matchesInlineSceneItem(card, record?.history?.[index])) return;
+        if (!Number.isInteger(index) || !matchesSceneHistoryItem(card?.__cspImageItem, record?.history?.[index])) return;
         const img = card.querySelector('img');
 
+        if (placeBtn) {
+            chooseInlineScenePlacement(box.parentElement, messageKey, record.history[index]);
+            return;
+        }
         if (infoBtn) {
             await showImageInfoModal(messageKey, index);
             return;
@@ -10107,9 +10237,13 @@ ${JSON.stringify(safePlan, null, 2)}
                 const key = item?.key || '';
                 if (markdown) cspRestoreQueuedMarkdowns.delete(markdown);
                 if (!markdown || !markdown.isConnected || item.roomId !== getRoomId()) continue;
-                if (markdown.querySelector('.csp-generated-scene-image')) continue;
                 try {
-                    await reapplySavedScene(markdown, null, null, key);
+                    if (markdown.querySelector('.csp-generated-scene-image')) {
+                        const record = getSceneRecords()[key];
+                        if (record && getMessageKey(markdown) === key) await refreshInlineSceneImages(key, null, record, '', markdown);
+                    } else {
+                        await reapplySavedScene(markdown, null, null, key);
+                    }
                 } catch (err) {
                     console.warn('[Crack Scene Painter] scene restore failed:', err);
                 }
@@ -10665,6 +10799,9 @@ ${JSON.stringify(safePlan, null, 2)}
             if (mutationOwnsOnlyCspNodes(mutation)) continue;
             const target = getMutationElement(mutation.target);
             const group = target?.closest?.('[data-message-group-id]');
+            const markdown = target?.closest?.('.wrtn-markdown');
+            const inline = markdown?.querySelector('.csp-generated-scene-image');
+            if (inline && isEnabled()) enqueueSceneRestore(markdown, inline.getAttribute('data-message-key'));
             if (group) { messageScopes.add(group); continue; }
             if (!needMenu && mutationTouchesMenuArea(mutation)) needMenu = true;
             collectAssistantMutationScopes(mutation).forEach(scope => messageScopes.add(scope));
@@ -11910,7 +12047,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             const global = getGlobalSettings();
             const room = getRoomSettings();
             const settings = { ...s.generation, model: v35Model(), seed: '' };
-            const occupied = record ? await getInlineScenePlacements(record) : [];
+            const occupied = record ? await getInlineScenePlacements(record, sceneBlockKeys(getInsertableContentBlocks(s.markdown))) : [];
             const maxParagraphIndex = Math.max(0, getInsertableContentBlocks(s.markdown).length - 1);
             const occupiedIndexes = new Set(occupied.map(index => Math.max(0, Math.min(Math.trunc(Number(index) || 0), maxParagraphIndex))));
             const candidates = new Set(paragraphs.map(item => item.index).filter(index => !occupiedIndexes.has(index)));
@@ -11946,7 +12083,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 assertTarget();
                 const current = getSceneRecords(roomId)[messageKey];
                 if (getSceneHistoryCount(current) >= CSP_BATCH_IMAGE_LIMIT) break;
-                if (current && (await getInlineScenePlacements(current)).some(index => Number(index) === plan.insertAfterParagraph)) continue;
+                if (current && (await getInlineScenePlacements(current, sceneBlockKeys(getInsertableContentBlocks(s.markdown)))).some(index => Number(index) === plan.insertAfterParagraph)) continue;
                 assertTarget();
                 s.status = 'generating';
                 s.statusMessage = `삽화 생성 중 · ${completed + 1} / ${plans.length}`;
@@ -12003,6 +12140,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                     roomId,
                     messageKey:s.messageKey,
                     record:existing,
+                    placementSource: reroll ? existing.history[s.currentHistoryIndex ?? clampHistoryIndex(existing)] : null,
                     imageUrl:src,
                     plan:{...s.plan},
                     promptState:{...req,referenceInfo:getAppliedReferenceSummary(req.charPrompts,naiSettings.model)},
@@ -12796,6 +12934,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 messageKey: s.messageKey,
                 record: normalizeSceneRecordHistory(getSceneRecords(roomId)[s.messageKey], s.messageKey) || record,
                 imageUrl,
+                placementSource: getCurrentHistoryItem(selected),
                 plan: cspComicClone(source.plan || record.plan || {}),
                 promptState: source.promptState,
                 settings: source.naiSettings || record.naiSettings || null,
@@ -13878,7 +14017,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
             const current=getSceneRecords()[messageKey];
             if(!current)throw new Error('생성 중 원래 이미지 기록이 삭제됐어요.');
             const currentBox=box?.isConnected?box:document.querySelector(`.csp-generated-scene-image[data-message-key="${CSS.escape(messageKey)}"]`);
-            await commitGeneratedImageReroll({messageKey,record:current,imageUrl,plan,promptState:prompt,settings,box:currentBox,mode:'nai'});
+            await commitGeneratedImageReroll({messageKey,record:current,imageUrl,plan,promptState:prompt,settings,placementSource:getCurrentHistoryItem(selected),box:currentBox,mode:'nai'});
             if(cspComicSession?.roomId===roomId&&cspComicSession.messageKey===messageKey){cspComicSession.imageSrc=imageUrl;cspComicSession.comicQuotaCheckedAt=0;cspComicRefreshQuota(cspComicSession,{force:true});if(!cspComicSession.busy)cspComicRender(cspComicSession);}
             showToast('🔄 리롤 완료');
             return {imageUrl,seed:settings.seed,plan,settings};
@@ -15019,6 +15158,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         await putStoredImage(imageId, rendered.dataUrl);
         const item = {
             imageId, createdAt: Date.now(), outputKind: 'comic-mix',
+            placementAnchor: getCurrentHistoryItem(record)?.placementAnchor,
             paragraphIndex: getCurrentHistoryItem(record)?.paragraphIndex ?? record.plan?.insertAfterParagraph ?? record.paragraphIndex,
             mixerProjectId: s.mixer.project.id, mixerRenderId: imageId,
             promptArchiveId: getCurrentPromptArchiveId(record) || record.promptArchiveId || ''
