@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.1
+// @version      5.7.16
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.1: 한 답변에서 최대 세 장 생성 및 장면별 문단에 표시.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.16: 답변 편집 중 문단 첫머리의 커서가 윗문단 끝으로 튀는 현상을 보정합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.1';
+    const CSP_VERSION = '5.7.16';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -118,6 +118,7 @@
     let cspMessageFullScanPending = false;
     let cspPendingMessageScopes = new Set();
     let secretSettingsCache = null;
+    let globalSettingsReadCache = null;
     let danbooruParsedTagbookCache = null;
     // 5.2.8: 파싱해 둔 태그북은 세대 번호로 관리한다. 다운로드·삭제(다른 탭 포함)로 세대가 바뀌면 다시 읽는다.
     let danbooruTagbookGen = 0;
@@ -244,9 +245,9 @@
     const OPENAI_DEFAULT_MODEL = 'gpt-6-luna';
     const OPENAI_DEFAULT_REASONING_EFFORT = 'low';
     const OPENAI_REASONING_LABELS = Object.freeze({
-        low: 'Low',
-        medium: 'Medium',
-        max: 'Max'
+        low: '낮음 (low)',
+        medium: '보통 (medium)',
+        high: '높음 (high)'
     });
     const OPENAI_MODELS = Object.freeze({
         'gpt-6-luna': 'GPT-6 Luna',
@@ -262,7 +263,7 @@
 
     function normalizeOpenAiReasoningEffort(effort) {
         const value = String(effort || '').trim().toLowerCase();
-        if (value === 'high' || value === 'xhigh') return 'medium';
+        if (value === 'xhigh' || value === 'max') return 'high';
         return Object.hasOwn(OPENAI_REASONING_LABELS, value) ? value : OPENAI_DEFAULT_REASONING_EFFORT;
     }
 
@@ -449,7 +450,7 @@
         try {
             return Function(`"use strict"; return (${source});`)();
         } catch (err) {
-            throw new Error('Firebase Config를 읽지 못했어요. Firebase 콘솔의 firebaseConfig 객체 전체를 붙여넣어줘.');
+            throw new Error('Firebase 연결 설정를 읽지 못했어요. Firebase 콘솔에서 복사한 설정값(firebaseConfig) 전체를 붙여넣어 주세요.');
         }
     }
 
@@ -474,7 +475,7 @@
     function extractTextFromGeminiResponseData(data) {
         const candidate = data?.candidates?.[0];
         if (candidate && candidate.finishReason === 'SAFETY') {
-            throw new Error('구글 API 안전 필터에 의해 차단됐어. Gemini 모델을 자동/빠름 쪽으로 바꿔서 다시 시도해봐.');
+            throw new Error('구글 API 안전 필터에 의해 차단되었습니다. Gemini 모델을 자동/빠름 쪽으로 바꿔서 다시 시도해 보세요.');
         }
 
         return (data?.candidates || [])
@@ -504,7 +505,7 @@
 
             return { ...appModule, ...aiModule };
         } catch (err) {
-            throw new Error(`Firebase SDK 로드 실패: ${err.message || err}. SDK 버전(${safeVersion}) 또는 네트워크/CORS를 확인해줘.`);
+            throw new Error(`Firebase SDK 로드 실패: ${err.message || err}. SDK 버전(${safeVersion}) 또는 네트워크/CORS를 확인해 주세요.`);
         }
     }
 
@@ -593,7 +594,7 @@
             }
             return appCheckModule;
         } catch (err) {
-            throw new Error(`Firebase App Check SDK 로드 실패: ${err.message || err}. SDK 버전(${safeVersion})을 확인해줘.`);
+            throw new Error(`Firebase App Check SDK 로드 실패: ${err.message || err}. SDK 버전(${safeVersion})을 확인해 주세요.`);
         }
     }
 
@@ -606,7 +607,7 @@
             data: { debug_token: debugToken }
         });
         const token = String(data?.token || '');
-        if (!token) throw new Error('App Check 서버가 토큰을 주지 않았어요.');
+        if (!token) throw new Error('앱 인증 서버가 토큰을 주지 않았어요.');
         const ttl = String(data?.ttl || '').match(/^([\d.]+)s$/);
         const ttlMs = (ttl ? Number(ttl[1]) : 3600) * 1000;
         // 만료 5분 전에 SDK가 새로 받도록 남은 시간을 줄여서 알려준다(짧은 TTL은 절반만 사용).
@@ -616,7 +617,7 @@
     async function ensureFirebaseAppCheck(app, firebaseConfig, debugToken, sdkVersion) {
         if (firebaseAppChecks.has(app.name)) return firebaseAppChecks.get(app.name);
         const missing = ['apiKey', 'projectId', 'appId'].filter(key => !String(firebaseConfig?.[key] || '').trim());
-        if (missing.length) throw new Error(`App Check를 쓰려면 Firebase Config에 ${missing.join('·')} 값이 있어야 해요.`);
+        if (missing.length) throw new Error(`App Check를 쓰려면 Firebase 연결 설정에 ${missing.join('·')} 값이 있어야 해요.`);
         const appCheckModule = await loadFirebaseAppCheckModule(sdkVersion);
         if (firebaseAppChecks.has(app.name)) return firebaseAppChecks.get(app.name);
         const appCheck = appCheckModule.initializeAppCheck(app, {
@@ -631,7 +632,7 @@
     async function callFirebaseAiLogicGenerateContent(geminiRequest, payload) {
         const firebaseConfig = parseFirebaseConfigInput(geminiRequest.firebaseConfigJson);
         if (!firebaseConfig || typeof firebaseConfig !== 'object') {
-            throw new Error('Firebase Config가 비어 있어요.');
+            throw new Error('Firebase 연결 설정이 비어 있어요.');
         }
 
         const location = String(geminiRequest.firebaseLocation || 'global').trim() || 'global';
@@ -653,7 +654,7 @@
             } catch (err) {
                 const message = String(err?.message || err || '').replace(/\s+/g, ' ').trim();
                 const hint = /\b(400|403|404)\b/.test(message)
-                    ? ' · Firebase 콘솔 > App Check > 앱 메뉴 > 디버그 토큰 관리에 이 토큰이 등록돼 있는지, Firebase Config가 같은 프로젝트·앱인지 확인해줘.'
+                    ? ' · Firebase 콘솔 > App Check > 앱 메뉴 > 디버그 토큰 관리에 이 토큰이 등록돼 있는지, Firebase 연결 설정이 같은 프로젝트·앱인지 확인해 주세요.'
                     : '';
                 throw new Error(`Firebase App Check 토큰 확인 실패: ${message || '알 수 없는 오류'}${hint}`);
             }
@@ -699,7 +700,7 @@
             const message = String(err?.message || err || '').replace(/\s+/g, ' ').trim();
             const status = Number(err?.customData?.status) || 0;
             const appCheckHint = (status === 401 || status === 403 || /\b40[13]\b/.test(message)) && /app.?check|unauthenticated|attestation/i.test(message)
-                ? (debugToken ? ' · App Check 디버그 토큰이 콘솔에 등록돼 있는지 확인해줘.' : ' · Firebase가 App Check를 요구해요. 설정의 App Check 디버그 토큰 칸을 채워줘.')
+                ? (debugToken ? ' · 앱 인증용 디버그 토큰이 콘솔에 등록돼 있는지 확인해 주세요.' : ' · Firebase가 App Check를 요구해요. 설정의 앱 인증용 디버그 토큰을 입력해 주세요.')
                 : '';
             throw new Error(`Firebase AI Logic 호출 실패: ${message || '알 수 없는 오류'}${appCheckHint}`);
         }
@@ -815,7 +816,7 @@
         if (data?.status === 'incomplete') {
             const reason = data.incomplete_details?.reason;
             if (reason === 'max_output_tokens') {
-                throw new Error('OpenAI 응답이 출력 한도에 도달했어요. 분석할 내용을 줄여서 다시 시도해줘.');
+                throw new Error('OpenAI 응답이 출력 한도에 도달했어요. 분석할 내용을 줄여서 다시 시도해 주세요.');
             }
             if (reason === 'content_filter') throw new Error('OpenAI 콘텐츠 필터로 분석이 중단됐어요.');
             throw new Error('OpenAI 응답이 완료되기 전에 중단됐어요.');
@@ -876,7 +877,7 @@
                 console.warn('[Crack Scene Painter] Gemini 구조화 출력 호환 오류: 프롬프트 기반 JSON 요청으로 한 번 재시도합니다.', activeError);
                 updateTaskHud?.({
                     title: 'Gemini JSON 호환 재시도',
-                    message: '구조화 출력 설정을 빼고 같은 모델에 JSON 응답을 한 번 더 요청하고 있어.'
+                    message: '구조화 출력 설정을 빼고 같은 모델에 JSON 응답을 한 번 더 요청하고 있습니다.'
                 });
                 try {
                     return await requestOnce(geminiRequest, retryPayload);
@@ -892,7 +893,7 @@
             console.warn(`[Crack Scene Painter] Gemini 임시 과부하: ${geminiRequest.model} -> ${fallbackModel} 자동 전환`);
             updateTaskHud?.({
                 title: 'Gemini 보조 모델로 재시도',
-                message: `${geminiRequest.model}가 혼잡해서 ${fallbackModel}로 한 번 더 시도하고 있어.`
+                message: `${geminiRequest.model}가 혼잡해서 ${fallbackModel}로 한 번 더 시도하고 있습니다.`
             });
             showToast?.(`↪️ ${geminiRequest.model} 혼잡 · ${fallbackModel}로 자동 재시도`);
             return await requestOnce(fallbackRequest, retryPayload);
@@ -994,7 +995,7 @@
         let provider = normalizeSceneAnalyzerProvider(global?.geminiProvider);
         const hasFirebaseConfig = !!String(global?.firebaseConfigJson || '').trim();
 
-        // 구형 설치에서 Vertex가 저장돼 있던 경우, Firebase Config가 있으면 Firebase로 승격한다.
+        // 구형 설치에서 Vertex가 저장돼 있던 경우, Firebase 연결 설정가 있으면 Firebase로 승격한다.
         if (String(global?.geminiProvider || '').trim().toLowerCase() === 'vertex' && hasFirebaseConfig) {
             provider = 'firebase';
         }
@@ -1005,7 +1006,7 @@
             const apiKey = String(global?.openaiApiKey || '').trim();
             if (!apiKey) {
                 if (silent) return null;
-                throw new Error('OpenAI API 키가 비어 있어요. 연결 설정에서 OpenAI API 키를 입력해줘.');
+                throw new Error('OpenAI API 키가 비어 있어요. 연결 설정에서 OpenAI API 키를 입력해 주세요.');
             }
             headers.Authorization = `Bearer ${apiKey}`;
             const model = normalizeOpenAiModelId(global?.openaiModel);
@@ -1023,7 +1024,7 @@
             const model = normalizeDeepSeekModelId(global?.deepseekModel);
             if (!apiKey) {
                 if (silent) return null;
-                throw new Error('DeepSeek API Key가 비어 있어요. 설정에서 DeepSeek API Key를 입력해줘.');
+                throw new Error('DeepSeek API 키가 비어 있어요. 설정에서 DeepSeek API 키를 입력해 주세요.');
             }
             headers.Authorization = `Bearer ${apiKey}`;
             debugLog('Scene analyzer request provider', { provider, model, thinkingMode: global?.geminiThinkingMode || 'auto' });
@@ -1054,7 +1055,7 @@
 
             if (!firebaseConfigJson) {
                 if (silent) return null;
-                throw new Error('Firebase AI Logic 사용 시 Firebase Config가 필요해요.');
+                throw new Error('Firebase AI Logic 사용 시 Firebase 연결 설정이 필요해요.');
             }
 
             return {
@@ -1071,7 +1072,7 @@
         const apiKey = String(global?.googleApiKey || '').trim();
         if (!apiKey) {
             if (silent) return null;
-            throw new Error('Gemini API Key가 비어 있어요. 설정에서 Google Gemini API Key를 입력해줘.');
+            throw new Error('Gemini API 키가 비어 있어요. 설정에서 Google Gemini API 키를 입력해 주세요.');
         }
 
         return {
@@ -1213,7 +1214,7 @@
     }
 
     function assertCurrentCspWorkTarget(target) {
-        if (!isCurrentCspWorkTarget(target)) throw new Error('대화방이나 대상 답변이 바뀌었어요. 원래 메시지에서 다시 열어줘.');
+        if (!isCurrentCspWorkTarget(target)) throw new Error('대화방이나 대상 답변이 바뀌었어요. 원래 메시지에서 다시 열어 주세요.');
     }
 
     function getRoomId() {
@@ -1287,7 +1288,7 @@
         if (cspUndecodableLocalJsonToastShown) return;
         cspUndecodableLocalJsonToastShown = true;
         try {
-            showToast('⚠️ 저장된 설정/기록을 읽지 못해서 덮어쓰지 않도록 저장을 막았어요. 새로고침하거나 스크립트를 다시 설치해줘.');
+            showToast('⚠️ 저장된 설정/기록을 읽지 못해서 덮어쓰지 않도록 저장을 막았어요. 새로고침하거나 스크립트를 다시 설치해 주세요.');
         } catch (_) {}
     }
 
@@ -1298,7 +1299,7 @@
         if (raw.startsWith(COMPRESSED_JSON_PREFIX)) {
             try {
                 // fflate(@require)가 없으면 압축값을 읽을 수 없다. 빈 값으로 조용히 넘기지 않고 실패로 처리한다.
-                if (!cspFflate?.gunzipSync || !cspFflate?.strFromU8) throw new Error('fflate is not available');
+                if (!cspFflate?.gunzipSync || !cspFflate?.strFromU8) throw new Error('압축 해제 도구를 불러오지 못했어요.');
                 const payload = raw.slice(COMPRESSED_JSON_PREFIX.length);
                 const json = cspFflate.strFromU8(cspFflate.gunzipSync(base64ToBytes(payload)));
                 const parsed = JSON.parse(json);
@@ -1324,7 +1325,7 @@
 
     function setLocalJsonStorage(key, value) {
         if (isLocalJsonUnreadable(key)) {
-            const err = new Error('저장된 설정/기록을 읽지 못해서 덮어쓰지 않았어요. 새로고침하거나 스크립트를 다시 설치해줘.');
+            const err = new Error('저장된 설정/기록을 읽지 못해서 덮어쓰지 않았어요. 새로고침하거나 스크립트를 다시 설치해 주세요.');
             err.cspUndecodable = true;
             throw err;
         }
@@ -1345,31 +1346,6 @@
 
     function getStringSizeKb(text) {
         return Math.round(new Blob([String(text || '')]).size / 1024);
-    }
-
-    function getLocalStorageRows(filter = '') {
-        return Object.keys(localStorage)
-            .filter(key => !filter || key.includes(filter))
-            .map(key => {
-                const value = localStorage.getItem(key) || '';
-                return {
-                    key,
-                    kb: getStringSizeKb(key + value),
-                    compressed: String(value).startsWith(COMPRESSED_JSON_PREFIX)
-                };
-            })
-            .sort((a, b) => b.kb - a.kb);
-    }
-
-    function getCspStorageReport() {
-        const allRows = getLocalStorageRows('');
-        const cspRows = allRows.filter(row => row.key.includes(CSP_PREFIX));
-        return {
-            totalKB: allRows.reduce((sum, row) => sum + row.kb, 0),
-            cspKB: cspRows.reduce((sum, row) => sum + row.kb, 0),
-            cspKeyCount: cspRows.length,
-            topCspRows: cspRows.slice(0, 8)
-        };
     }
 
     function migrateLocalJsonStorageToCompressed() {
@@ -1552,7 +1528,7 @@
     function normalizePcModeProfile(profile, fallbackName = 'PC') {
         const defaults = createDefaultPcModeProfile();
         const source = Object.assign({}, defaults, profile || {});
-        const appearanceTags = String(source.appearanceTags || source.tags || '').trim();
+        const appearanceTags = String(profile?.appearanceTags ?? profile?.tags ?? '').trim();
         const outfitTags = String(source.outfitTags || '').trim();
         const normalized = {
             name: getCharacterSlotName(source) || fallbackName || 'PC',
@@ -1578,7 +1554,7 @@
     function getPcModeProfiles(pcCharacter) {
         const legacyProfile = normalizePcModeProfile({
             name: getCharacterSlotName(pcCharacter) || 'PC',
-            appearanceTags: pcCharacter?.appearanceTags || pcCharacter?.tags || '',
+            appearanceTags: pcCharacter?.appearanceTags ?? pcCharacter?.tags ?? '',
             outfitTags: pcCharacter?.outfitTags || '',
             uc: pcCharacter?.uc || '',
             references: normalizeCharacterReferences(pcCharacter || {})
@@ -1596,7 +1572,7 @@
         const defaults = createDefaultPcCharacter();
         const source = Object.assign({}, defaults, pcCharacter || {});
         const mode = normalizePcSlotMode(source.mode);
-        const modeProfiles = getPcModeProfiles(source);
+        const modeProfiles = getPcModeProfiles(pcCharacter || defaults);
         const activeProfile = modeProfiles[mode] || modeProfiles.pov;
         const normalized = {
             enabled: !!source.enabled,
@@ -2348,26 +2324,14 @@ director.lightingIntent:
 
     function getNaiUcPresetLabel(ucPreset, model = '') {
         const preset = normalizeNaiUcPresetForModel(ucPreset, model || getGlobalSettings().naiModel);
-        if (preset === 1) return 'Light UC';
-        if (preset === 2) return 'None';
-        if (preset === 3) return 'Human Focus UC';
-        if (preset === 4) return 'Furry Focus UC';
-        return 'Heavy UC';
+        return ['Heavy (강하게 제외)', 'Light (가볍게 제외)', 'None (없음)', 'Human Focus (인물 중심)', 'Furry Focus (수인 중심)'][preset];
     }
 
     function buildNaiUcPresetOptionsHtml(selectedValue, model = '') {
         const normalizedModel = normalizeNaiModel(model || getGlobalSettings().naiModel);
         const selected = normalizeNaiUcPresetForModel(selectedValue, normalizedModel);
-        const familyLabel = isNaiV5Model(normalizedModel) ? 'V5' : 'V4.5';
-        const options = [
-            { value: 2, label: 'None' },
-            { value: 0, label: `Heavy UC · ${familyLabel}` },
-            { value: 1, label: `Light UC · ${familyLabel}` },
-            { value: 3, label: `Human Focus UC · ${familyLabel}` }
-        ];
-        if (normalizedModel !== NAI_V45_CURATED_MODEL) {
-            options.push({ value: 4, label: `Furry Focus UC · ${familyLabel}` });
-        }
+        const values = normalizedModel === NAI_V45_CURATED_MODEL ? [2, 0, 1, 3] : [2, 0, 1, 3, 4];
+        const options = values.map(value => ({ value, label: getNaiUcPresetLabel(value, normalizedModel) }));
         return options.map(option => `<option value="${option.value}" ${selected === option.value ? 'selected' : ''}>${option.label}</option>`).join('');
     }
 
@@ -2411,6 +2375,7 @@ director.lightingIntent:
             pcGeminiAutoGuide: getDefaultPcGeminiAutoGuideV2(),
             naiSettings: getDefaultNaiSettings(),
             characterQuickSlots: [],
+            pcAppearancePresets: [],
             worldPresets: [],
             promptPresets: [],
             danbooruTagbookCsvUrl: DEFAULT_DANBOORU_TAGBOOK_CSV_URL,
@@ -2674,8 +2639,14 @@ director.lightingIntent:
         merged.characterQuickSlots = Array.isArray(merged.characterQuickSlots)
             ? merged.characterQuickSlots.map(slot => ({
                 name: String(slot?.name || '').trim(),
+                ...(slot?.pcCharacter ? { pcCharacter: normalizePcCharacter(slot.pcCharacter) } : {}),
                 characters: Array.isArray(slot?.characters) ? normalizeRoomSettings({ characters: slot.characters }).characters : []
             })).filter(slot => slot.name && slot.characters.length)
+            : [];
+        merged.pcAppearancePresets = Array.isArray(merged.pcAppearancePresets)
+            ? merged.pcAppearancePresets.filter(p => p?.name && p.profile).map(p => ({
+                name: String(p.name).trim(), profile: normalizePcModeProfile(p.profile)
+            }))
             : [];
         // 세계관 & 설정 프리셋(전역). 세계관 기본 설정 + 시각 설정만 보관하고 현재 상태(currentState)는 넣지 않는다.
         merged.worldPresets = Array.isArray(merged.worldPresets)
@@ -2758,7 +2729,7 @@ director.lightingIntent:
 
     function saveSecretSettings(settings = {}) {
         if (typeof GM_setValue !== 'function') {
-            throw new Error('사용자스크립트 보안 저장소를 사용할 수 없어요. 스크립트 권한을 다시 확인해줘.');
+            throw new Error('사용자스크립트 보안 저장소를 사용할 수 없어요. 스크립트 권한을 다시 확인해 주세요.');
         }
         const secrets = extractSecretSettings(settings);
         if (Object.keys(secrets).length) {
@@ -2783,9 +2754,23 @@ director.lightingIntent:
     }
 
     function getGlobalSettings() {
-        const saved = getLocalJsonStorage(GLOBAL_SETTINGS_KEY, {});
-        const legacyRoom = getLocalJsonStorage(getRoomSettingsKey(), {});
-        return normalizeGlobalSettings({ ...saved, ...getSecretSettings() }, { legacyRoom });
+        const roomKey = getRoomSettingsKey();
+        const raw = localStorage.getItem(GLOBAL_SETTINGS_KEY);
+        const roomRaw = localStorage.getItem(roomKey);
+        const secrets = getSecretSettings();
+        const cache = globalSettingsReadCache;
+        if (cache && cache.raw === raw && cache.roomKey === roomKey && cache.roomRaw === roomRaw &&
+            cache.secrets === secretSettingsCache) {
+            // Editors may mutate nested profiles. Give each caller its own copy.
+            return JSON.parse(cache.json);
+        }
+        const saved = decodeLocalJsonValue(raw, {}, GLOBAL_SETTINGS_KEY);
+        const legacyRoom = decodeLocalJsonValue(roomRaw, {}, roomKey);
+        const settings = normalizeGlobalSettings({ ...saved, ...secrets }, { legacyRoom });
+        globalSettingsReadCache = cspUndecodableLocalJsonKeys.has(GLOBAL_SETTINGS_KEY) || cspUndecodableLocalJsonKeys.has(roomKey)
+            ? null
+            : { raw, roomKey, roomRaw, secrets: secretSettingsCache, json: JSON.stringify(settings) };
+        return settings;
     }
 
     function saveGlobalSettings(settings) {
@@ -2797,7 +2782,7 @@ director.lightingIntent:
         } catch (err) {
             console.error('[Crack Scene Painter] global settings save failed:', err);
             if (isQuotaExceededError(err)) {
-                throw new Error('전역 설정 저장 실패: 브라우저 저장공간(localStorage)이 가득 찼어요. 삽화 기록을 정리하거나 저장소 관리에서 압축을 실행해줘.');
+                throw new Error('전역 설정 저장 실패: 브라우저 저장공간(localStorage)이 가득 찼어요. 삽화 기록을 정리하거나 저장소 관리에서 압축을 실행해 주세요.');
             }
             throw err;
         }
@@ -2840,7 +2825,7 @@ director.lightingIntent:
 
         saved.geminiProvider = 'firebase';
         saveGlobalSettings(saved);
-        console.warn('[Crack Scene Painter] Firebase Config가 있어서 Scene Analyzer provider를 firebase로 자동 보정했습니다.');
+        console.warn('[Crack Scene Painter] Firebase 연결 설정이 있어서 Scene Analyzer provider를 firebase로 자동 보정했습니다.');
     }
 
     function getRoomSettings() {
@@ -2855,7 +2840,7 @@ director.lightingIntent:
         } catch (err) {
             console.error('[Crack Scene Painter] room settings save failed:', err);
             if (isQuotaExceededError(err)) {
-                throw new Error('캐릭터 슬롯 저장 실패: 브라우저 저장공간(localStorage)이 가득 찼어요. 긴 태그/퀵슬롯/삽화 기록을 정리해줘.');
+                throw new Error('캐릭터 슬롯 저장 실패: 브라우저 저장공간(localStorage)이 가득 찼어요. 긴 태그/퀵슬롯/삽화 기록을 정리해 주세요.');
             }
             throw err;
         }
@@ -3007,6 +2992,7 @@ director.lightingIntent:
     function compactHistoryItemForStorage(item = {}) {
         const compact = {};
         if (item.outputKind) compact.outputKind = item.outputKind;
+        if (item.placementAnchor) compact.placementAnchor = item.placementAnchor;
         if (Number.isInteger(item.paragraphIndex) && item.paragraphIndex >= 0) compact.paragraphIndex = item.paragraphIndex;
         if (item.imageId) compact.imageId = item.imageId;
         // IndexedDB로 아직 옮기지 못한(imageId 없는) 예전 data URL은 유일한 사본이라 남긴다. blob URL은 새로고침 후 깨지므로 버린다.
@@ -3035,9 +3021,7 @@ director.lightingIntent:
                 if (item.imageId && String(item.imageUrl || '').startsWith('data:')) delete item.imageUrl;
                 if (String(item.imageUrl || '').startsWith('blob:')) delete item.imageUrl;
             });
-            record.history = record.history
-                .filter(item => item && (item.imageId || item.imageUrl))
-                .slice(-CSP_MAX_IMAGE_HISTORY);
+            record.history = record.history.filter(item => item && (item.imageId || item.imageUrl));
             record.currentIndex = clampHistoryIndex(record);
             syncCurrentImageFieldsFromHistory(record);
         }
@@ -3101,7 +3085,7 @@ director.lightingIntent:
 
     // v5.3.0: 저장공간이 부족할 때 최근 기록만 남겨 다시 저장한다(saveSceneRecords·이미지 마이그레이션 공용).
     // 잘려 나간 기록의 IndexedDB 이미지/프롬프트 보관본도 함께 정리한다. 전부 실패하면 null.
-    function pruneSceneRecordsToFit(storageKey, compact, roomId, keepCounts = [20, 12, 8, 5, 3, 1, 0]) {
+    function pruneSceneRecordsToFit(storageKey, compact, roomId, keepCounts = [20, 12, 8, 5, 3, 1]) {
         const entries = Object.entries(compact || {}).sort(([, a], [, b]) => Number(a?.createdAt || 0) - Number(b?.createdAt || 0));
         for (const keepCount of keepCounts) {
             const pruned = keepCount > 0 ? Object.fromEntries(entries.slice(-keepCount)) : {};
@@ -3142,12 +3126,8 @@ director.lightingIntent:
                     cache(result.pruned);
                     showToast(`⚠️ 저장공간이 부족해서 이 방 삽화 기록을 최근 ${result.keepCount}개만 보관했어요.`);
                 } else {
-                    try {
-                        localStorage.removeItem(getSceneRecordsKey(roomId));
-                    } catch (_) {}
-                    cache({});
-                    cleanupPrunedSceneRecords(compact, {}, roomId);
-                    showToast('⚠️ 삽화 기록 저장 실패: 브라우저 저장공간이 가득 찼어요. 저장소 관리를 실행해줘.');
+                    invalidateSceneRecordsCache(roomId);
+                    throw new Error('삽화 기록을 저장할 공간이 부족합니다. 저장 공간을 확보한 뒤 다시 시도해 주세요.');
                 }
             }
         }
@@ -3158,8 +3138,6 @@ director.lightingIntent:
     function makeStoredImageId(messageKey, roomId = getRoomId()) {
         return `${roomId}::${messageKey}`;
     }
-
-    const CSP_MAX_IMAGE_HISTORY = 3;
 
     function makeHistoryImageId(messageKey, roomId = getRoomId()) {
         return `${makeStoredImageId(messageKey, roomId)}::${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -3208,7 +3186,7 @@ director.lightingIntent:
     function normalizeSceneRecordHistory(record, messageKey = '') {
         if (!record || typeof record !== 'object') return record;
 
-        let history = Array.isArray(record.history)
+        const history = Array.isArray(record.history)
             ? record.history.filter(item => item && (item.imageId || item.imageUrl))
             : [];
 
@@ -3221,15 +3199,6 @@ director.lightingIntent:
             if (record.folderFileName) item.folderFileName = record.folderFileName;
             if (record.promptArchiveId) item.promptArchiveId = record.promptArchiveId;
             if (item.imageId || item.imageUrl) history.push(item);
-        }
-
-        if (history.length > CSP_MAX_IMAGE_HISTORY) {
-            const removedHistory = history.slice(0, -CSP_MAX_IMAGE_HISTORY);
-            history = history.slice(-CSP_MAX_IMAGE_HISTORY);
-            removedHistory.forEach(item => {
-                if (item?.imageId) deleteStoredImage(item.imageId).catch(() => {});
-                if (item?.promptArchiveId) deletePromptArchiveById(item.promptArchiveId).catch(() => {});
-            });
         }
 
         record.history = history;
@@ -3250,12 +3219,6 @@ director.lightingIntent:
         return history[clampHistoryIndex(record)] || null;
     }
 
-    function isSceneHistoryFull(record) {
-        normalizeSceneRecordHistory(record);
-        const history = Array.isArray(record?.history) ? record.history : [];
-        return history.length >= CSP_MAX_IMAGE_HISTORY;
-    }
-
     function getSceneHistoryCount(record) {
         normalizeSceneRecordHistory(record);
         return Array.isArray(record?.history) ? record.history.length : 0;
@@ -3266,31 +3229,13 @@ director.lightingIntent:
         if (!targetBox) return;
 
         const effectiveRecord = record || getSceneRecords()[messageKey];
-        const full = !!effectiveRecord && isSceneHistoryFull(effectiveRecord);
         const count = effectiveRecord ? getSceneHistoryCount(effectiveRecord) : 0;
 
         const selector = `.csp-generated-scene-image[data-message-key="${CSS.escape(messageKey)}"]`;
         const boxes = targetBox.parentElement ? Array.from(targetBox.parentElement.querySelectorAll(selector)) : [targetBox];
-        const buttons = boxes.flatMap(group => Array.from(group.querySelectorAll('.csp-image-reroll-btn, .csp-image-edit-btn')));
-        buttons.forEach(btn => {
-            btn.disabled = full;
-            btn.classList.toggle('is-disabled', full);
-            if (btn.classList.contains('csp-image-edit-btn')) {
-                btn.title = full
-                    ? `리롤 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼어요. 휴지통으로 이미지를 지우면 리롤 설정을 다시 열 수 있어요.`
-                    : '리롤 설정';
-                btn.setAttribute('aria-label', full ? '리롤 설정 비활성화' : '리롤 설정');
-            } else {
-                btn.title = full
-                    ? `리롤 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼어요. 휴지통으로 이미지를 지우면 다시 리롤할 수 있어요.`
-                    : '리롤';
-                btn.setAttribute('aria-label', full ? '리롤 비활성화' : '리롤');
-            }
-        });
-
         boxes.forEach(group => {
             group.setAttribute('data-csp-history-count', String(count));
-            group.setAttribute('data-csp-history-full', full ? 'true' : 'false');
+            group.setAttribute('data-csp-history-full', 'false');
         });
     }
 
@@ -3312,11 +3257,6 @@ director.lightingIntent:
         normalizeSceneRecordHistory(record, messageKey);
         if (!imageUrl) return null;
         record.history = Array.isArray(record.history) ? record.history : [];
-        // v5.3.0: 꽉 찬 기록은 IndexedDB에 2MB를 썼다가 바로 지우지 말고 먼저 거른다.
-        if (record.history.length >= CSP_MAX_IMAGE_HISTORY) {
-            throw new Error(`리롤 기록은 최대 ${CSP_MAX_IMAGE_HISTORY}장까지 보관돼요. 휴지통으로 이미지를 지운 뒤 다시 리롤해줘.`);
-        }
-
         const item = { createdAt: Date.now(), outputKind: record.plan?.outputKind || 'illustration' };
         if (Number.isInteger(paragraphIndex) && paragraphIndex >= 0) item.paragraphIndex = paragraphIndex;
         if (String(imageUrl).startsWith('data:')) {
@@ -3333,10 +3273,11 @@ director.lightingIntent:
         return item;
     }
 
-    async function commitGeneratedImageReroll({ messageKey, record, imageUrl, plan, promptState, settings, box = null, mode = 'nai', roomId = getRoomId() }) {
+    async function commitGeneratedImageReroll({ messageKey, record, imageUrl, placementSource = null, plan, promptState, settings, box = null, mode = 'nai', roomId = getRoomId() }) {
         if (!messageKey || !record) throw new Error('리롤 기록을 찾지 못했어요.');
         if (!imageUrl) throw new Error('리롤 이미지 결과가 비어 있어요.');
-        const currentHistoryItem = await appendSceneHistoryImage(messageKey, record, imageUrl, roomId, plan?.insertAfterParagraph ?? record.paragraphIndex);
+        const currentHistoryItem = await appendSceneHistoryImage(messageKey, record, imageUrl, roomId, placementSource?.paragraphIndex ?? plan?.insertAfterParagraph ?? record.paragraphIndex);
+        if (placementSource?.placementAnchor) currentHistoryItem.placementAnchor = placementSource.placementAnchor;
         const finalPlan = Object.assign({}, plan || record.plan || {});
         const finalCharPrompts = Array.isArray(promptState?.charPrompts) ? promptState.charPrompts : [];
 
@@ -3364,6 +3305,12 @@ director.lightingIntent:
         }
 
         const records = getSceneRecords(roomId);
+        const latest = normalizeSceneRecordHistory(records[messageKey], messageKey);
+        if (latest && latest !== record && currentHistoryItem) {
+            record.history = [...latest.history.filter(item => !matchesSceneHistoryItem(item, currentHistoryItem)), currentHistoryItem];
+            record.currentIndex = record.history.length - 1;
+            syncCurrentImageFieldsFromHistory(record);
+        }
         records[messageKey] = record;
         saveSceneRecords(records, { roomId });
         if (finalPlan.outputKind === 'comic') {
@@ -3398,43 +3345,122 @@ director.lightingIntent:
         }
     }
 
-    function matchesInlineSceneItem(card, item) {
+    function matchesSceneHistoryItem(saved, item) {
         if (!item) return false;
-        const saved = card.__cspImageItem;
         return item.imageId
             ? saved?.imageId === item.imageId
             : !saved?.imageId && saved?.imageUrl === item.imageUrl && saved?.createdAt === item.createdAt;
     }
 
-    async function getInlineScenePlacements(record) {
+    function sceneAnchorText(node) {
+        const clone = node.cloneNode(true);
+        stripNonSceneNodes(clone);
+        clone.querySelectorAll('a[href]').forEach(link => {
+            const href = link.getAttribute('href') || '';
+            if (link.querySelector('img') || /^https?:\/\//i.test(link.textContent.trim()) ||
+                /\.(?:png|jpe?g|gif|webp|avif)(?:[?#]|$)/i.test(href)) link.remove();
+        });
+        // Strip URLs per text node so a URL at a paragraph boundary cannot swallow the next paragraph.
+        const stripUrls = parent => {
+            for (const child of parent.childNodes) {
+                if (child.nodeType === 3) {
+                    child.nodeValue = child.nodeValue.replace(/!?\[[^\]]*\]\(https?:\/\/[^)\s]+\)|<?https?:\/\/[^\s<>]+>?/gi, '');
+                } else if (child.nodeType === 1) stripUrls(child);
+            }
+        };
+        stripUrls(clone);
+        return clone.textContent.replace(/\s+/g, ' ').trim();
+    }
+
+    function sceneBlockKeys(blocks) {
+        return blocks.map(block => {
+            const text = sceneAnchorText(block);
+            return text ? hashText(text) : '';
+        });
+    }
+
+    // Store the text on both sides of the gap. Media-only blocks can disappear during editing.
+    function makeScenePlacementAnchor(keys, index) {
+        const boundary = Math.min(Math.max(-1, index), keys.length - 1);
+        let left = boundary, right = boundary + 1;
+        while (left >= 0 && !keys[left]) left--;
+        while (right < keys.length && !keys[right]) right++;
+        if (left < 0 && right === keys.length) return null;
+        return { left: keys[left] || '', right: keys[right] || '', offset: boundary - left };
+    }
+
+    function resolveScenePlacement(keys, index, anchor) {
+        if (!anchor || !keys.length) return index;
+        let bestIndex = index, bestScore = 0, bestDistance = Infinity;
+        // When text repeats, prefer the matching pair nearest the original boundary.
+        for (let left = -1; left < keys.length;) {
+            let right = left + 1;
+            while (right < keys.length && !keys[right]) right++;
+            const leftMatch = !!anchor.left && keys[left] === anchor.left;
+            const rightMatch = !!anchor.right && keys[right] === anchor.right;
+            const score = Number(leftMatch) + Number(rightMatch);
+            if (score) {
+                const position = leftMatch || !anchor.left
+                    ? Math.min(left + anchor.offset, right - 1) : right - 1;
+                const distance = Math.abs(position - index);
+                if (score > bestScore || (score === bestScore && distance < bestDistance)) {
+                    bestIndex = position;
+                    bestScore = score;
+                    bestDistance = distance;
+                }
+            }
+            left = right;
+        }
+        return bestIndex;
+    }
+
+    async function getInlineScenePlacements(record, keys = null) {
         return Promise.all(record.history.map(async item => {
-            if (Number.isInteger(item.paragraphIndex) && item.paragraphIndex >= 0) return item.paragraphIndex;
+            if (Number.isInteger(item.paragraphIndex) && item.paragraphIndex >= 0) {
+                return keys ? resolveScenePlacement(keys, item.paragraphIndex, item.placementAnchor) : item.paragraphIndex;
+            }
             const archive = item.promptArchiveId
                 ? await getRecordPromptArchive({ promptArchiveId: item.promptArchiveId })
                 : null;
-            return archive?.plan?.insertAfterParagraph ?? record.paragraphIndex ?? 0;
+            const index = archive?.plan?.insertAfterParagraph ?? record.paragraphIndex ?? 0;
+            return keys ? resolveScenePlacement(keys, index, item.placementAnchor) : index;
         }));
     }
 
     async function refreshInlineSceneImages(messageKey, box, record, currentSrc = '', markdown = null) {
         const selector = `.csp-generated-scene-image[data-message-key="${CSS.escape(messageKey)}"]`;
         const target = markdown || (box?.isConnected ? box : document.querySelector(selector))?.parentElement;
-        if (!target?.isConnected) return;
+        if (!target?.isConnected || deferReplyUpdates(target)) return;
         const roomId = getRoomId();
         const refresh = {};
         target.__cspImageRefresh = refresh;
         const history = normalizeSceneRecordHistory(record, messageKey)?.history || [];
         const currentIndex = clampHistoryIndex(record);
-        const placements = await getInlineScenePlacements({ ...record, history });
-        if (!target.isConnected || target.__cspImageRefresh !== refresh || getRoomId() !== roomId || getMessageKey(target) !== messageKey) return;
-
         const blocks = getInsertableContentBlocks(target);
+        const keys = sceneBlockKeys(blocks);
+        const placements = await getInlineScenePlacements({ ...record, history }, keys);
+        if (!target.isConnected || target.__cspImageRefresh !== refresh || getRoomId() !== roomId || deferReplyUpdates(target) || getMessageKey(target) !== messageKey) return;
+
+        // Older records get their anchor the first time their message is displayed.
+        const records = getSceneRecords(roomId);
+        const liveHistory = records[messageKey]?.history;
+        let anchored = false;
+        history.forEach((item, index) => {
+            if (item.placementAnchor || !liveHistory) return;
+            const anchor = makeScenePlacementAnchor(keys, placements[index]);
+            if (!anchor) return;
+            const live = liveHistory.find(entry => matchesSceneHistoryItem(entry, item));
+            if (!live || live.placementAnchor) return;
+            item.placementAnchor = live.placementAnchor = anchor;
+            anchored = true;
+        });
+        if (anchored) saveSceneRecords(records, { roomId, skipPromptArchiveWrite: true });
         const maxIndex = Math.max(0, blocks.length - 1);
         const previous = Array.from(target.querySelectorAll(selector));
         const availableCards = previous.flatMap(group => Array.from(group.children));
         const groups = new Map();
         const cards = history.map((item, index) => {
-            const paragraphIndex = Math.max(0, Math.min(Math.trunc(Number(placements[index]) || 0), maxIndex));
+            const paragraphIndex = Math.max(-1, Math.min(Math.trunc(Number(placements[index]) || 0), maxIndex));
             let group = groups.get(paragraphIndex);
             if (!group) {
                 group = previous.find(el => Number(el.dataset.cspParagraphIndex) === paragraphIndex) || document.createElement('div');
@@ -3445,11 +3471,13 @@ director.lightingIntent:
                 const paragraph = blocks[paragraphIndex];
                 if (paragraph?.parentElement === target) {
                     if (paragraph.nextElementSibling !== group) paragraph.after(group);
+                } else if (paragraphIndex === -1 && blocks.length) {
+                    if (blocks[0].previousElementSibling !== group) blocks[0].before(group);
                 } else if (group.parentElement !== target) target.append(group);
                 groups.set(paragraphIndex, group);
             }
 
-            const previousIndex = availableCards.findIndex(card => matchesInlineSceneItem(card, item));
+            const previousIndex = availableCards.findIndex(card => matchesSceneHistoryItem(card.__cspImageItem, item));
             let card = previousIndex < 0 ? null : availableCards.splice(previousIndex, 1)[0];
             if (!card) {
                 card = document.createElement('div');
@@ -3489,7 +3517,7 @@ director.lightingIntent:
             card.__cspImagePending = true;
             try {
                 const src = await getStoredImage(imageId);
-                if (!src || !card.isConnected || img.hasAttribute('src')) return;
+                if (!src || !card.isConnected || deferReplyUpdates(target) || img.hasAttribute('src')) return;
                 img.src = src;
                 card.hidden = false;
             } catch (err) {
@@ -3620,7 +3648,7 @@ director.lightingIntent:
                 db.onclose = () => { imageDbPromise = null; };
                 resolve(db);
             };
-            req.onerror = () => reject(req.error || new Error('IndexedDB를 열지 못했어요.'));
+            req.onerror = () => reject(req.error || new Error('브라우저의 이미지 저장소를 열지 못했어요.'));
         }).catch(err => {
             // 실패한 Promise를 캐시하면 새로고침 전까지 모든 이미지 저장/조회가 계속 실패한다.
             imageDbPromise = null;
@@ -3742,7 +3770,7 @@ director.lightingIntent:
         });
         // v5.3.0: 압축을 풀지 못한 기록이 있으면 그 이미지가 전부 고아로 잡혀 지워지므로 정리하지 않는다.
         if (Array.from(cspUndecodableLocalJsonKeys).some(isLocalJsonUnreadable)) {
-            throw new Error('읽지 못한 저장 기록이 있어서 이미지 정리를 건너뛰었어요. 새로고침한 뒤 다시 시도해줘.');
+            throw new Error('읽지 못한 저장 기록이 있어서 이미지 정리를 건너뛰었어요. 새로고침한 뒤 다시 시도해 주세요.');
         }
         return liveIds;
     }
@@ -3812,7 +3840,7 @@ director.lightingIntent:
                     }
                     resolve(String(response.responseText || ''));
                 },
-                onerror: () => reject(new Error('네트워크 요청 실패: 태그북 URL 또는 권한을 확인해줘.')),
+                onerror: () => reject(new Error('네트워크 요청 실패: 태그북 URL 또는 권한을 확인해 주세요.')),
                 ontimeout: () => reject(new Error('태그북 다운로드 시간이 초과됐어요.')),
                 onabort: () => reject(new Error('태그북 다운로드가 취소됐어요.'))
             });
@@ -4153,7 +4181,7 @@ director.lightingIntent:
         if (!cache) {
             return `
                 <div><b>상태:</b> 로컬 태그북 없음</div>
-                <div class="csp-storage-top">[태그북 다운로드/업데이트]를 누르면 이 브라우저 IndexedDB에 저장해.</div>
+                <div class="csp-storage-top">[태그북 다운로드/업데이트]를 누르면 이 브라우저의 저장소에 보관합니다.</div>
             `;
         }
 
@@ -4177,10 +4205,10 @@ director.lightingIntent:
 
         return `
             <div><b>상태:</b> 로컬 저장됨 · <b>프롬프트용:</b> ${escapeHtml(String(filteredCount))}개 · <b>원본:</b> ${escapeHtml(String(rawCount))}개 · <b>제외:</b> ${escapeHtml(String(removedCount))}개</div>
-            <div><b>저장 방식:</b> ${escapeHtml(storageMode)} / ${escapeHtml(compactFormat)} · <b>원본 CSV 보관:</b> ${originalStored ? '예' : '아니오'}${compactBytes ? ` · <b>compact:</b> ${escapeHtml(formatBytes(compactBytes))}` : ''}</div>
+            <div><b>저장 방식:</b> ${escapeHtml(({compact:'압축본',raw:'원본','compact-from-csv':'원본 목록 압축'})[storageMode] || storageMode)} / ${escapeHtml(({indexed:'검색 색인',legacy:'이전 형식','lite-minimal':'경량 형식'})[compactFormat] || compactFormat)} · <b>원본 CSV 보관:</b> ${originalStored ? '예' : '아니오'}${compactBytes ? ` · <b>압축 용량:</b> ${escapeHtml(formatBytes(compactBytes))}` : ''}</div>
             <div><b>제외 상위 카테고리:</b> ${escapeHtml(excludedText)}</div>
             ${removedBreakdown ? `<div><b>제외 내역:</b> ${escapeHtml(removedBreakdown)}</div>` : ''}
-            <div><b>업데이트:</b> ${escapeHtml(formatLocalDateTime(cache.updatedAt))} · <b>원본 CSV 크기:</b> ${escapeHtml(formatBytes(csvBytes || 0))} · <b>JSON:</b> ${escapeHtml(formatBytes(cache.taxonomyBytes || 0))}</div>
+            <div><b>업데이트:</b> ${escapeHtml(formatLocalDateTime(cache.updatedAt))} · <b>원본 CSV 크기:</b> ${escapeHtml(formatBytes(csvBytes || 0))} · <b>분류표 용량:</b> ${escapeHtml(formatBytes(cache.taxonomyBytes || 0))}</div>
             <div class="csp-storage-top">출처: ${escapeHtml(cache.repoUrl || cache.compactUrl || cache.csvUrl || '')}</div>
         `;
     }
@@ -4189,8 +4217,8 @@ director.lightingIntent:
         const cleanCsvUrl = String(csvUrl || DEFAULT_DANBOORU_TAGBOOK_CSV_URL).trim();
         const cleanTaxonomyUrl = String(taxonomyUrl || DEFAULT_DANBOORU_TAXONOMY_URL).trim();
         const cleanRepoUrl = String(repoUrl || DEFAULT_DANBOORU_TAGBOOK_REPO_URL).trim();
-        if (!/^https?:\/\//i.test(cleanCsvUrl)) throw new Error('CSV URL은 http/https 주소여야 해.');
-        if (!/^https?:\/\//i.test(cleanTaxonomyUrl)) throw new Error('taxonomy URL은 http/https 주소여야 해.');
+        if (!/^https?:\/\//i.test(cleanCsvUrl)) throw new Error('태그 목록(CSV) 주소는 http/https 주소여야 합니다.');
+        if (!/^https?:\/\//i.test(cleanTaxonomyUrl)) throw new Error('태그 분류표 주소는 http/https 주소여야 합니다.');
 
         const [csvText, taxonomyText] = await Promise.all([
             requestText({ url: cleanCsvUrl }),
@@ -4201,7 +4229,7 @@ director.lightingIntent:
         try {
             taxonomy = JSON.parse(taxonomyText);
         } catch (err) {
-            throw new Error('taxonomy.json 파싱 실패: JSON 형식이 맞는지 확인해줘.');
+            throw new Error('taxonomy.json 파싱 실패: JSON 형식이 맞는지 확인해 주세요.');
         }
 
         const csvBlob = new Blob([csvText]);
@@ -4555,7 +4583,7 @@ director.lightingIntent:
     async function loadParsedDanbooruTagbook() {
         const cache = await getDanbooruTagbookCache();
         if (!cache?.csvText && !Array.isArray(cache?.compactRows)) {
-            throw new Error('로컬 태그북이 없어. 먼저 다운로드/업데이트를 눌러줘.');
+            throw new Error('로컬 태그북이 없습니다. 먼저 다운로드/업데이트를 눌러 주세요.');
         }
         const cacheKey = `${cache.updatedAt || 0}::${cache.compactBytes || cache.csvBytes || 0}::${(cache.excludedTopCategories || []).join('|')}`;
         if (danbooruParsedTagbookCache?.cacheKey === cacheKey) return danbooruParsedTagbookCache;
@@ -4816,7 +4844,7 @@ director.lightingIntent:
         return new Promise((resolve, reject) => {
             const img = new Image();
             img.onload = () => resolve(img);
-            img.onerror = () => reject(new Error('Reference 이미지를 읽지 못했어요.'));
+            img.onerror = () => reject(new Error('참고 이미지를 읽지 못했어요.'));
             img.src = dataUrl;
         });
     }
@@ -4913,7 +4941,7 @@ director.lightingIntent:
         }
         const skipped = summary.items.length - prepared.length;
         if (skipped) {
-            showToast(`⚠️ Reference 이미지 ${skipped}개를 읽지 못해 빼고 생성해요. 저장 폴더 연결·권한을 확인해줘.`);
+            showToast(`⚠️ 참고 이미지 ${skipped}개를 읽지 못해 빼고 생성해요. 저장 폴더 연결·권한을 확인해 주세요.`);
         }
         return prepared;
     }
@@ -5027,7 +5055,7 @@ director.lightingIntent:
     function getNaiPaymentRoute(settings = {}, model = '', account = null, options = {}) {
         const normalizedModel = normalizeNaiModel(model);
         if (!isNaiV5Model(normalizedModel)) return { kind: 'legacy', label: 'V4.5 기본 생성', consumesAnlas: false };
-        if (!isV5SharedTrialEligible(settings, normalizedModel, options)) return { kind: 'anlas_settings', label: 'Anlas 사용 설정', consumesAnlas: true };
+        if (!isV5SharedTrialEligible(settings, normalizedModel, options)) return { kind: 'anlas_settings', label: '안라스 사용 설정', consumesAnlas: true };
         const quota = account?.quota || { status: 'unavailable' };
         if (quota.status === 'available' || quota.status === 'low') return { kind: 'v5_quota', label: 'V5 무료 할당량', consumesAnlas: false };
         if (quota.status === 'exhausted' || quota.status === 'not_applicable') {
@@ -5057,13 +5085,13 @@ director.lightingIntent:
 
         let message;
         if (status === 401 || status === 403) {
-            message = `NAI 토큰 인증 실패 (HTTP ${status}) · 계정 설정에서 Persistent API Token을 다시 발급해줘.`;
+            message = `NAI 토큰 인증 실패 (HTTP ${status}) · 계정 설정에서 Persistent API Token을 다시 발급해 주세요.`;
         } else if (status === 400 && /refresh novelai|image url|third.?party tool/i.test(detail)) {
-            message = 'NAI 구형 계정 조회 주소가 거부됐어요. 확프를 최신 버전으로 다시 설치해줘.';
+            message = 'NAI 구형 계정 조회 주소가 거부됐어요. 확프를 최신 버전으로 다시 설치해 주세요.';
         } else if (status) {
-            message = `NAI 계정/구독 조회 실패 (HTTP ${status})${detail ? ` · ${detail}` : ''}`;
+            message = `노벨AI 계정/구독 조회 실패 (HTTP ${status})${detail ? ` · ${detail}` : ''}`;
         } else {
-            message = `NAI 계정/구독 조회에 연결하지 못했어요${detail ? ` · ${detail}` : ''}`;
+            message = `노벨AI 계정/구독 조회에 연결하지 못했어요${detail ? ` · ${detail}` : ''}`;
         }
 
         const wrapped = new Error(message);
@@ -5106,13 +5134,13 @@ director.lightingIntent:
             }
         }
 
-        throw formatNaiAccountLookupError(preferredError || lastError || new Error('NAI 계정 정보를 읽지 못했어요.'));
+        throw formatNaiAccountLookupError(preferredError || lastError || new Error('노벨AI 계정 정보를 읽지 못했어요.'));
     }
 
     async function fetchNaiAnlasBalance(apiKeyOverride = '', options = {}) {
         const global = getGlobalSettings();
         const apiKey = String(apiKeyOverride || global.naiApiKey || '').trim();
-        if (!apiKey) throw new Error('NAI Persistent API Token이 비어 있어요.');
+        if (!apiKey) throw new Error('노벨AI 영구 인증 토큰이 비어 있어요.');
 
         const canUseCache = !apiKeyOverride && options.force !== true;
         if (canUseCache && naiAccountStatusCache && Date.now() - naiAccountStatusFetchedAt < 30000) {
@@ -5139,7 +5167,7 @@ director.lightingIntent:
                 total = fixed + purchased;
             }
 
-            if (![fixed, purchased, total].every(Number.isFinite)) throw new Error('잔여 Anlas 값을 읽지 못했어요.');
+            if (![fixed, purchased, total].every(Number.isFinite)) throw new Error('잔여 안라스 값을 읽지 못했어요.');
             const result = {
                 total,
                 fixed,
@@ -5242,7 +5270,7 @@ director.lightingIntent:
                             changed = true;
                         }
                     }
-                    record.history = record.history.filter(item => item && (item.imageId || item.imageUrl)).slice(-CSP_MAX_IMAGE_HISTORY);
+                    record.history = record.history.filter(item => item && (item.imageId || item.imageUrl));
                     record.currentIndex = clampHistoryIndex(record);
                     syncCurrentImageFieldsFromHistory(record);
                 }
@@ -5372,7 +5400,7 @@ director.lightingIntent:
         const handle = await withTimeout(getStoredDirectoryHandle(), 3500, '이미지 저장 폴더 읽기');
         if (!handle) throw new Error('이미지 저장 폴더가 선택되지 않았어요.');
         const ok = await ensureDirectoryPermission(handle, 'readwrite', { prompt: false, timeoutMs: 3000 });
-        if (!ok) throw new Error('폴더 쓰기 권한이 없어요. 설정에서 폴더를 다시 선택해줘.');
+        if (!ok) throw new Error('폴더 쓰기 권한이 없어요. 설정에서 폴더를 다시 선택해 주세요.');
         const filename = makeImageFileName(plan);
         const fileHandle = await handle.getFileHandle(filename, { create: true });
         const writable = await fileHandle.createWritable();
@@ -5388,7 +5416,7 @@ director.lightingIntent:
             Number(options.handleTimeoutMs || 3500),
             '저장 폴더 읽기'
         );
-        if (!rootHandle) throw new Error('이미지 저장 폴더가 선택되지 않았어요. 먼저 저장 폴더를 연결해줘.');
+        if (!rootHandle) throw new Error('이미지 저장 폴더가 선택되지 않았어요. 먼저 저장 폴더를 연결해 주세요.');
         const ok = await ensureDirectoryPermission(rootHandle, 'readwrite', {
             prompt: options.prompt !== false,
             timeoutMs: Number(options.permissionTimeoutMs || 6000)
@@ -5413,7 +5441,7 @@ director.lightingIntent:
     }
 
     async function saveReferenceFileToLibrary(file, slotName = 'character') {
-        if (!file) throw new Error('Reference 이미지 파일이 없어요.');
+        if (!file) throw new Error('참고 이미지 파일이 없어요.');
         const filename = makeReferenceFileName(slotName, file.name || 'reference.png');
 
         if (!supportsImageFolder()) {
@@ -5489,7 +5517,7 @@ director.lightingIntent:
     }
 
     async function deleteReferenceFileFromLibrary(filename) {
-        if (!filename) return;
+        if (!filename || collectLiveStoredImageIds().has(filename)) return;
         try {
             const dirHandle = await getReferenceDirectoryHandle(false, {
                 prompt: false,
@@ -5541,13 +5569,21 @@ director.lightingIntent:
     function getMessageKey(markdown) {
         const groupId = String(getMessageGroupContainer(markdown)?.getAttribute?.('data-message-group-id') || '').trim();
         if (groupId) return `msg_${hashText(groupId)}`;
-        const text = cleanMarkdownText(markdown);
+        const text = sceneAnchorText(markdown) || cleanMarkdownText(markdown);
         return `text_${hashText(text.slice(0, 4000))}`;
     }
 
     function migrateLegacyMessageRecord(records, markdown, checkLegacy = true) {
         const key = getMessageKey(markdown);
         if (!records || records[key]) return { key, record: records?.[key] || null, migrated: false };
+        if (key.startsWith('text_')) {
+            const originalKey = `text_${hashText(cleanMarkdownText(markdown).slice(0, 4000))}`;
+            if (records[originalKey]) {
+                records[key] = records[originalKey];
+                delete records[originalKey];
+                return { key, record: records[key], migrated: true };
+            }
+        }
         if (!checkLegacy) return { key, record: null, migrated: false };
         const legacyKey = getLegacyMessageKey(markdown);
         if (!legacyKey || !records[legacyKey]) return { key, record: null, migrated: false };
@@ -5628,7 +5664,7 @@ director.lightingIntent:
                 abortController.abort();
                 updateTaskHud({
                     title: '작업 취소 중',
-                    message: '진행 중인 API 요청을 중단하고 있어.',
+                    message: '진행 중인 API 요청을 중단하고 있습니다.',
                     progress: 100,
                     status: 'error'
                 });
@@ -6528,6 +6564,7 @@ director.lightingIntent:
 
     function cleanupNonAssistantMessageButtons(scope = document) {
         queryAllIncludingRoot(scope, '.csp-message-generate-btn, .csp-message-speed-btn, .csp-message-comic-btn').forEach(btn => {
+            if (deferReplyUpdates(btn)) return;
             const group = getMessageGroupContainer(btn);
             const markdown = group ? getDirectMarkdown(group) : (btn.closest('.wrtn-markdown') || findPreviousMarkdown(btn.closest('.csp-inline-action-footer')));
             if (!markdown || !isLikelyAssistantMarkdown(markdown) || (group && !isAssistantMessageGroup(group))) btn.remove();
@@ -6745,7 +6782,7 @@ director.lightingIntent:
 
     async function fetchCspCrackJson(url) {
         const token = getCspCrackAccessToken();
-        if (!token) throw new Error('Crack access_token을 읽지 못했어요.');
+        if (!token) throw new Error('크랙 로그인 정보를 읽지 못했어요.');
         const startedAt = performance.now();
         const requestController = new AbortController();
         let timedOut = false;
@@ -7361,7 +7398,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
             if (!count && (record.imageId || record.imageUrl)) count = 1;
             if (!count) return;
             sceneCount++;
-            imageCount += Math.min(count, CSP_MAX_IMAGE_HISTORY);
+            imageCount += count;
         });
         return { sceneCount, imageCount };
     }
@@ -7565,7 +7602,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
                 onerror: (error) => {
                     if (settled) return;
                     console.error(`[Crack Scene Painter] GM network error | ${method} ${redactRequestUrl(url)} | ${String(error?.error || error?.statusText || error || 'unknown')}`);
-                    finishReject(new Error('네트워크 요청 실패: 콘솔의 [Crack Scene Painter] GM network error 로그를 확인해줘.'));
+                    finishReject(new Error('네트워크 요청 실패: 콘솔의 [Crack Scene Painter] GM network error 로그를 확인해 주세요.'));
                 },
                 ontimeout: () => {
                     if (settled) return;
@@ -7585,7 +7622,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result || ''));
-            reader.onerror = () => reject(reader.error || new Error('Blob을 data URL로 변환하지 못했어요.'));
+            reader.onerror = () => reject(reader.error || new Error('이미지 데이터를 읽을 수 있는 주소로 변환하지 못했어요.'));
             reader.readAsDataURL(blob);
         });
     }
@@ -8971,7 +9008,7 @@ ${JSON.stringify(safePlan, null, 2)}
         throwIfCspAborted(signal);
 
         const geminiRequest = getGeminiGenerateContentRequestConfig(global);
-        reportProgress({ title: '로그 정리 중', message: '현재 AI 답변과 최근 맥락을 정리하고 있어.', progress: 24 });
+        reportProgress({ title: '로그 정리 중', message: '현재 AI 답변과 최근 맥락을 정리하고 있습니다.', progress: 24 });
         const visualBundle = await buildCspVisualContextBundle(targetBubble, markdown, room);
         const userPrompt = buildGeminiUserPrompt({ markdown, room, visualBundle });
 
@@ -8991,10 +9028,10 @@ ${JSON.stringify(safePlan, null, 2)}
             })
         };
 
-        reportProgress({ title: '장면 분석 요청', message: '장면 계획과 프롬프트 초안을 요청했어.', progress: 46 });
+        reportProgress({ title: '장면 분석 요청', message: '장면 계획과 프롬프트 초안을 요청했습니다.', progress: 46 });
         const data = await requestGeminiGenerateContent(geminiRequest, payload, { signal });
 
-        reportProgress({ title: '응답 해석 중', message: '받아온 JSON과 장면 태그를 확인하고 있어.', progress: 68 });
+        reportProgress({ title: '응답 해석 중', message: '받아온 JSON과 장면 태그를 확인하고 있습니다.', progress: 68 });
         const responseText = extractTextFromGeminiResponseData(data);
 
         if (!responseText) throw new Error('장면 분석 API 응답이 비어 있어요.');
@@ -9020,7 +9057,7 @@ ${JSON.stringify(safePlan, null, 2)}
         }
 
         throwIfCspAborted(signal);
-        reportProgress({ title: '확인창 준비 중', message: '검증된 장면 계획으로 확인창과 프롬프트 초안을 만들고 있어.', progress: 84 });
+        reportProgress({ title: '확인창 준비 중', message: '검증된 장면 계획으로 확인창과 프롬프트 초안을 만들고 있습니다.', progress: 84 });
         return normalized;
     }
 
@@ -9181,7 +9218,7 @@ ${JSON.stringify(safePlan, null, 2)}
     }
 
     function buildStoredRecordPromptState(record, room) {
-        if(record?.plan?.outputKind === 'comic' && !record.basePrompt) throw new Error('만화의 저장된 전송 프롬프트를 찾지 못했어요. 만화 편집창에서 콘티를 확인하고 다시 조립해줘.');
+        if(record?.plan?.outputKind === 'comic' && !record.basePrompt) throw new Error('만화의 저장된 전송 프롬프트를 찾지 못했어요. 만화 편집창에서 콘티를 확인하고 다시 조립해 주세요.');
         if (hasGeneratedPromptSnapshot(record || {})) {
             return buildPromptStateFromSnapshot(record || {});
         }
@@ -9294,10 +9331,10 @@ ${JSON.stringify(safePlan, null, 2)}
     function buildNaiModelOptionsHtml(selectedModel) {
         const selected = normalizeNaiModel(selectedModel);
         return [
-            { value: NAI_V5_FULL_MODEL, label: 'NAI V5 Full' },
-            { value: NAI_V5_CURATED_MODEL, label: 'NAI V5 Curated' },
-            { value: NAI_V45_FULL_MODEL, label: 'NAI V4.5 Full' },
-            { value: NAI_V45_CURATED_MODEL, label: 'NAI V4.5 Curated' }
+            { value: NAI_V5_FULL_MODEL, label: 'V5 Full(전체판)' },
+            { value: NAI_V5_CURATED_MODEL, label: 'V5 Curated(엄선판)' },
+            { value: NAI_V45_FULL_MODEL, label: 'V4.5 Full(전체판)' },
+            { value: NAI_V45_CURATED_MODEL, label: 'V4.5 Curated(엄선판)' }
         ].map(item => (
             `<option value="${item.value}" ${item.value === selected ? 'selected' : ''}>${item.label}</option>`
         )).join('');
@@ -9521,7 +9558,7 @@ ${JSON.stringify(safePlan, null, 2)}
             const key = `${account.quota.status}:${account.fixed}:${account.purchased}`;
             if (lastV5QuotaConfirmationKey === key) return;
             const proceed = confirm(`V5 무료 할당량을 모두 사용했어요. 이번 생성은 ${route.label}로 처리될 수 있어요. 계속할까요?`);
-            if (!proceed) throw new Error('V5 할당량 소진 후 Anlas 사용을 취소했어요.');
+            if (!proceed) throw new Error('V5 할당량 소진 후 안라스 사용을 취소했어요.');
             lastV5QuotaConfirmationKey = key;
         } catch (err) {
             if (/취소했어요/.test(String(err?.message || ''))) throw err;
@@ -9533,7 +9570,7 @@ ${JSON.stringify(safePlan, null, 2)}
         throwIfCspAborted(signal);
         const global = getGlobalSettings();
         if (!global.naiApiKey) {
-            throw new Error('NAI API Key / Token이 비어 있어요.');
+            throw new Error('노벨AI 인증 키 또는 토큰이 비어 있어요.');
         }
 
         const model = normalizeNaiModel(settings?.model || global.naiModel || NAI_DEFAULT_MODEL);
@@ -9680,6 +9717,7 @@ ${JSON.stringify(safePlan, null, 2)}
         };
 
         const currentHistoryItem = await appendSceneHistoryImage(messageKey, record, imageUrl, roomId);
+        if (blocks.length) currentHistoryItem.placementAnchor = makeScenePlacementAnchor(sceneBlockKeys(blocks), record.paragraphIndex);
         if (currentHistoryItem && supportsImageFolder() && getGlobalSettings().folderSaveEnabled && mode === 'nai' && String(imageUrl || '').startsWith('data:')) {
             try {
                 currentHistoryItem.folderFileName = await saveImageToChosenFolder(imageUrl, plan);
@@ -9692,10 +9730,6 @@ ${JSON.stringify(safePlan, null, 2)}
         const nextRecords = getSceneRecords(roomId);
         const concurrent = normalizeSceneRecordHistory(nextRecords[messageKey], messageKey);
         if (concurrent) {
-            if (isSceneHistoryFull(concurrent)) {
-                if (currentHistoryItem.imageId) await deleteStoredImage(currentHistoryItem.imageId);
-                throw new Error(`이 장면에 삽화가 이미 ${CSP_MAX_IMAGE_HISTORY}장 있어요.`);
-            }
             record.paragraphIndex = concurrent.paragraphIndex;
             record.history = [...concurrent.history, currentHistoryItem];
             record.currentIndex = record.history.length - 1;
@@ -9730,7 +9764,7 @@ ${JSON.stringify(safePlan, null, 2)}
 
     async function handleImageAction(event) {
         const target = event.target;
-        if (!target || !target.closest) return;
+        if (!target || !target.closest || target.closest(CSP_REPLY_EDITOR)) return;
 
         const menuToggle = target.closest('.csp-image-menu-toggle');
         if (menuToggle) {
@@ -9763,7 +9797,7 @@ ${JSON.stringify(safePlan, null, 2)}
                         ? 'speed'
                         : (messageButton.classList.contains('csp-message-comic-btn') ? 'comic' : 'plan')
                 });
-                showToast('⚠️ 삽화 분석할 AI 답변을 찾지 못했어요. 페이지를 새로고침한 뒤 다시 눌러줘.');
+                showToast('⚠️ 삽화 분석할 AI 답변을 찾지 못했어요. 페이지를 새로고침한 뒤 다시 눌러 주세요.');
                 return;
             }
             const bubble = group || markdown;
@@ -9811,7 +9845,7 @@ ${JSON.stringify(safePlan, null, 2)}
         const box = actionBtn.closest('.csp-generated-scene-image');
         const card = actionBtn.closest('.csp-inline-scene-card');
         const index = Number(card?.dataset.cspHistoryIndex);
-        if (!Number.isInteger(index) || !matchesInlineSceneItem(card, record?.history?.[index])) return;
+        if (!Number.isInteger(index) || !matchesSceneHistoryItem(card?.__cspImageItem, record?.history?.[index])) return;
         const img = card.querySelector('img');
 
         if (infoBtn) {
@@ -9820,11 +9854,6 @@ ${JSON.stringify(safePlan, null, 2)}
         }
 
         if (editBtn) {
-            if (record && isSceneHistoryFull(record)) {
-                refreshImageActionState(messageKey, box, record);
-                showToast(`⚠️ 리롤 기록은 최대 ${CSP_MAX_IMAGE_HISTORY}장이에요. 휴지통으로 이미지를 지우면 리롤 설정을 다시 열 수 있어요.`);
-                return;
-            }
             await openV35StudioFromRecord(messageKey, index);
             return;
         }
@@ -9881,7 +9910,7 @@ ${JSON.stringify(safePlan, null, 2)}
         cspImageActionsBound = true;
         document.addEventListener('click', handleImageAction, true);
         document.addEventListener('keydown', event => {
-            if (event.key !== 'Escape' || !cspOpenImageMenu?.isConnected) return;
+            if (event.key !== 'Escape' || !cspOpenImageMenu?.isConnected || event.target?.closest?.(CSP_REPLY_EDITOR)) return;
             const toggle = cspOpenImageMenu;
             closeCspImageMenu();
             toggle.focus({ preventScroll: true });
@@ -9911,7 +9940,7 @@ ${JSON.stringify(safePlan, null, 2)}
 
         try {
             // HUD 구성 자체가 실패해도 아래 catch/finally에서 버튼 로딩을 반드시 해제한다.
-            hud = showTaskHud('장면 분석 시작', '지금 선택한 AI 답변을 읽고, 어디에 어떤 장면을 넣을지 고르는 중이야.', 10);
+            hud = showTaskHud('장면 분석 시작', '선택한 AI 답변을 읽고 삽화를 넣을 장면과 위치를 고르고 있습니다.', 10);
             analysisTimeoutId = setTimeout(() => {
                 timedOut = true;
                 hud?.abortController?.abort();
@@ -9928,17 +9957,17 @@ ${JSON.stringify(safePlan, null, 2)}
                 insertAfterParagraph: plan?.insertAfterParagraph,
                 visibleCharacters: plan?.visibleCharacters?.length || 0
             });
-            updateTaskHud({ title: '분석 완료', message: '장면 분석이 끝났어. 생성 전에 확인창을 열어줄게.', progress: 100, status: 'success' });
+            updateTaskHud({ title: '분석 완료', message: '장면 분석이 끝났습니다. 생성 전 확인창을 엽니다.', progress: 100, status: 'success' });
             openV35Studio({ targetBubble: bubble, markdown, plan });
             showToast('✅ 장면 분석 완료. 생성 전 확인창을 열었어요.');
             setTimeout(() => { if (currentTaskHud === hud) hideTaskHud(); }, 360);
         } catch (err) {
             const failure = timedOut
-                ? new Error(`장면 분석이 ${Math.round(CSP_SCENE_ANALYSIS_TIMEOUT_MS / 1000)}초 안에 끝나지 않아 중단했어요. API 연결과 모델 설정을 확인해줘.`)
+                ? new Error(`장면 분석이 ${Math.round(CSP_SCENE_ANALYSIS_TIMEOUT_MS / 1000)}초 안에 끝나지 않아 중단했어요. API 연결과 모델 설정을 확인해 주세요.`)
                 : err;
             console.error('[Crack Scene Painter] 장면 분석 실패:', failure);
             if (hud && currentTaskHud === hud) {
-                updateTaskHud({ title: '분석 실패', message: '확인창을 열기 전에 작업이 중단됐어.\n콘솔의 [Crack Scene Painter] 로그와 오류 메시지를 확인해줘.\n\n사유: ' + (failure?.message || failure), progress: 100, status: 'error' });
+                updateTaskHud({ title: '분석 실패', message: '확인창을 열기 전에 작업이 중단되었습니다.\n콘솔의 [Crack Scene Painter] 로그와 오류 메시지를 확인해 주세요.\n\n사유: ' + (failure?.message || failure), progress: 100, status: 'error' });
             }
             showToast('⚠️ 장면 분석 실패: ' + (failure?.message || failure));
             if (hud) setTimeout(() => { if (currentTaskHud === hud) hideTaskHud(); }, 1800);
@@ -9973,13 +10002,6 @@ ${JSON.stringify(safePlan, null, 2)}
 
         if (!isEnabled()) {
             showToast('⏸️ AI 삽화 생성이 OFF 상태예요.');
-            return;
-        }
-
-        // 이미 삽화가 있으면 스튜디오 생성·리롤처럼 기록에 추가하므로, 기록이 꽉 찼으면 분석(API 호출) 전에 멈춘다.
-        const existingRecord = getSceneRecords(workTarget.roomId)[workTarget.messageKey];
-        if (existingRecord && isSceneHistoryFull(existingRecord)) {
-            showToast(`⚠️ 이 삽화 기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 휴지통으로 이미지 하나를 지운 뒤 다시 퀵 생성해줘.`);
             return;
         }
 
@@ -10063,7 +10085,7 @@ ${JSON.stringify(safePlan, null, 2)}
                 if (isCurrentCspWorkTarget(workTarget)) {
                     if (!box?.isConnected) await reapplySavedScene(markdown, null, null, workTarget.messageKey);
                     try { if (plan?.outputKind !== 'comic') commitCurrentSceneStateFromPlan(plan); } catch (stateErr) { console.warn('[Crack Scene Painter] Visual Context state commit skipped:', stateErr); }
-                    showToast(`🖼️ 퀵 생성 이미지를 기록에 추가했어요 (${getSceneHistoryCount(record)}/${CSP_MAX_IMAGE_HISTORY})`);
+                    showToast(`🖼️ 퀵 생성 이미지를 기록에 추가했어요 (총 ${getSceneHistoryCount(record)}장)`);
                 } else {
                     showToast('🖼️ 생성한 삽화를 원래 방의 갤러리에 저장했어요.');
                 }
@@ -10139,9 +10161,274 @@ ${JSON.stringify(safePlan, null, 2)}
         });
     }
 
+    const CSP_REPLY_EDITOR = 'textarea:not([readonly]):not([disabled]),[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""],[role="textbox"]:not([aria-readonly="true"])';
+    const CSP_REPLY_DIALOG = 'dialog[open],[role="dialog"],[aria-modal="true"]';
+    const cspDeferredEditScopes = new Set();
+
+    // Give the page's reply editor a chance to re-render after a native edit, then
+    // restore the browser's post-edit selection if the same text is still present.
+    function bindReplyCaret() {
+        let pending = null, composing = false, frame = 0, timer = 0;
+        let paragraphStart = null, pointing = false;
+        function scopeFor(editor) {
+            const scope = editor.closest('[data-message-group-id]') || editor.closest(CSP_REPLY_DIALOG) || editor.closest('.wrtn-markdown');
+            if (scope) return scope;
+            // Some mobile layouts replace the whole rendered message with an unlabelled edit form.
+            if (isComposerNode(editor)) return null;
+            for (let n = editor.parentElement, depth = 0; n && n !== document.body && depth < 5; n = n.parentElement, depth++) {
+                const buttons = Array.from(n.querySelectorAll('button,[role="button"]'));
+                if (buttons.some(b => /^(?:수정 완료|수정 저장|저장|완료|save)$/i.test((b.textContent || b.getAttribute('aria-label') || '').trim())) &&
+                    buttons.some(b => /^(?:취소|cancel)$/i.test((b.textContent || b.getAttribute('aria-label') || '').trim()))) return n;
+            }
+            return null;
+        }
+
+        function cancel() {
+            pending = null;
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+        }
+
+        function editorFor(node) {
+            const editor = node?.closest?.(CSP_REPLY_EDITOR);
+            if (!editor || (editor.tagName !== 'TEXTAREA' && !editor.isContentEditable)
+                || isScenePainterNode(editor) || editor.closest('.__chat_input_textarea')) return null;
+            return editor;
+        }
+
+        // DOM offsets alone do not survive replacement of a text node. Model <br>
+        // and paragraph ends explicitly so blank lines keep distinct positions.
+        function richTextMap(root) {
+            let text = '';
+            const positions = new WeakMap(), spans = [];
+            function walk(node) {
+                if (node.nodeType === 3) {
+                    positions.set(node, text.length);
+                    const start = text.length;
+                    text += node.data;
+                    spans.push({ node, start, end: text.length });
+                    return;
+                }
+                const offsets = [text.length];
+                positions.set(node, offsets);
+                for (const child of node.childNodes) {
+                    if (child.nodeName === 'BR') text += '\n';
+                    else {
+                        walk(child);
+                        if (/^(?:P|DIV|LI|BLOCKQUOTE|PRE|H[1-6])$/.test(child.nodeName)) text += '\n';
+                    }
+                    offsets.push(text.length);
+                }
+                if (!node.textContent || !node.childNodes.length) {
+                    offsets.forEach((pos, offset) => spans.push({ node, start: pos, end: pos, offset }));
+                }
+            }
+            walk(root);
+            const offsetAt = (node, index) => {
+                const pos = positions.get(node);
+                return typeof pos === 'number' ? pos + index : pos?.[index];
+            };
+            function pointAt(mark) {
+                if (root.contains(mark.node) && offsetAt(mark.node, mark.offset) === mark.pos) return mark;
+                // Preserve element-boundary carets (including just before/after a line break).
+                let node = root;
+                for (const index of mark.path) node = node?.childNodes[index];
+                if (node && offsetAt(node, mark.offset) === mark.pos) return { node, offset: mark.offset };
+                const span = spans.find(s => s.start <= mark.pos && mark.pos <= s.end);
+                return span ? { node: span.node, offset: span.offset ?? mark.pos - span.start } : null;
+            }
+            function mark(node, offset) {
+                const pos = offsetAt(node, offset);
+                if (pos == null) return null;
+                const path = [];
+                for (let n = node; n !== root; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+                return { node, offset, pos, path };
+            }
+            return { text, mark, pointAt };
+        }
+
+        function snapshot(editor, event) {
+            const scope = scopeFor(editor);
+            if (!scope) return;
+            const entry = { editor, scope, groupId: scope.getAttribute('data-message-group-id'), room: getRoomId(), plain: editor.tagName === 'TEXTAREA' };
+            if (entry.plain) {
+                entry.text = editor.value;
+                entry.start = editor.selectionStart;
+                entry.end = editor.selectionEnd;
+                entry.direction = editor.selectionDirection;
+                if (event?.type === 'click' && event.detail === 1 && entry.start === entry.end) {
+                    const hit = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+                    if (hit?.offsetNode === editor && hit.offset >= 0 && hit.offset <= entry.text.length) {
+                        // A hit on blank vertical space can resolve to the previous line on Android.
+                        if (!isLineGap(entry.text, hit.offset, entry.start)) entry.start = entry.end = hit.offset;
+                    }
+                }
+            } else {
+                const sel = document.getSelection();
+                if (!sel?.rangeCount || !editor.contains(sel.anchorNode) || !editor.contains(sel.focusNode)) return;
+                const map = richTextMap(editor);
+                entry.text = map.text;
+                entry.anchor = map.mark(sel.anchorNode, sel.anchorOffset);
+                entry.focus = map.mark(sel.focusNode, sel.focusOffset);
+                if (!entry.anchor || !entry.focus) return;
+            }
+            return entry;
+        }
+
+        function collapsedOffset(entry) {
+            if (entry.plain) return entry.start === entry.end ? entry.start : -1;
+            return entry.anchor.pos === entry.focus.pos ? entry.focus.pos : -1;
+        }
+
+        function isLineGap(text, earlier, later) {
+            if (earlier < 0 || earlier >= later) return false;
+            const gap = text.slice(earlier, later);
+            return /[\r\n]/.test(gap) && /^[\s\u200b\ufeff]+$/.test(gap);
+        }
+
+        function rememberParagraph(entry) {
+            const pos = collapsedOffset(entry);
+            paragraphStart = pos > 0 && /[\r\n]/.test(entry.text[pos - 1]) ? entry : null;
+        }
+
+        function checkParagraphSelection() {
+            if (composing) return;
+            const editor = editorFor(document.activeElement);
+            if (!editor || !isEnabled()) { paragraphStart = null; return; }
+            const current = snapshot(editor);
+            if (!current) { paragraphStart = null; return; }
+            const mark = paragraphStart;
+            const pos = collapsedOffset(current);
+            if (!pointing && mark && mark.plain === current.plain && mark.room === current.room &&
+                (mark.editor === editor || (!mark.editor.isConnected && currentScope(mark) === current.scope)) &&
+                mark.text === current.text && isLineGap(current.text, pos, collapsedOffset(mark))) {
+                restore(mark);
+                return;
+            }
+            rememberParagraph(current);
+        }
+
+        function capture(event) {
+            cancel();
+            if (composing || event.isComposing || event.inputType === 'insertCompositionText') return;
+            const editor = editorFor(event.target);
+            if (!editor || document.activeElement !== editor || !isEnabled()) return;
+            if (event.type === 'click') checkParagraphSelection();
+            const entry = snapshot(editor, event);
+            if (!entry) return;
+            rememberParagraph(entry);
+            pending = entry;
+            queueMicrotask(() => { if (pending === entry) restore(); });
+            frame = requestAnimationFrame(() => {
+                if (pending !== entry) return;
+                restore();
+                frame = requestAnimationFrame(() => { if (pending === entry) restore(); });
+            });
+            timer = setTimeout(() => { if (pending === entry) { restore(); cancel(); } }, 160);
+        }
+
+        function currentScope(entry) {
+            if (entry.scope.isConnected) return entry.scope;
+            return entry.groupId ? document.querySelector(`[data-message-group-id="${CSS.escape(entry.groupId)}"]`) : null;
+        }
+
+        function restore(entry = pending) {
+            if (!entry || composing || entry.room !== getRoomId()) return;
+            let editor = entry.editor;
+            if (!editor.isConnected) {
+                const scope = currentScope(entry);
+                if (!scope) return;
+                const replacements = queryAllIncludingRoot(scope, CSP_REPLY_EDITOR)
+                    .filter(el => editorFor(el) === el && (el.tagName === 'TEXTAREA') === entry.plain);
+                if (replacements.length !== 1) return;
+                editor = replacements[0];
+            }
+            const focused = document.activeElement === editor;
+            if (!focused && (editor === entry.editor || document.activeElement !== document.body)) return;
+            if (entry.plain) {
+                if (editor.value !== entry.text) return;
+                if (!focused) editor.focus({ preventScroll: true });
+                if (editor.selectionStart !== entry.start || editor.selectionEnd !== entry.end ||
+                    (entry.start !== entry.end && editor.selectionDirection !== entry.direction)) {
+                    editor.setSelectionRange(entry.start, entry.end, entry.direction);
+                }
+            } else {
+                const map = richTextMap(editor);
+                if (map.text !== entry.text) return;
+                const a = map.pointAt(entry.anchor), f = map.pointAt(entry.focus);
+                if (!a || !f) return;
+                if (!focused) editor.focus({ preventScroll: true });
+                const sel = document.getSelection();
+                if (sel && (sel.anchorNode !== a.node || sel.anchorOffset !== a.offset ||
+                    sel.focusNode !== f.node || sel.focusOffset !== f.offset)) {
+                    sel.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
+                }
+            }
+        }
+
+        const listen = (name, handler) => document.addEventListener(name, handler, true);
+        function release() {
+            paragraphStart = null;
+            cancel();
+        }
+        listen('selectionchange', checkParagraphSelection);
+        for (const name of ['pointerdown', 'touchstart']) listen(name, () => { pointing = true; release(); });
+        for (const name of ['pointerup', 'touchend']) listen(name, () => { pointing = false; });
+        for (const name of ['pointercancel', 'touchcancel']) listen(name, () => { pointing = false; release(); });
+        for (const name of ['keydown', 'beforeinput']) listen(name, event => {
+            const deleting = event.key === 'Backspace' || event.key === 'Delete' || event.inputType?.startsWith('delete');
+            if (deleting && paragraphStart) checkParagraphSelection();
+            release();
+        });
+        for (const name of ['contextmenu', 'selectstart']) listen(name, release);
+        listen('compositionstart', () => { release(); composing = true; });
+        listen('compositionend', () => { composing = false; });
+        listen('focusin', event => {
+            if (paragraphStart && paragraphStart.editor !== event.target &&
+                (paragraphStart.editor.isConnected || !currentScope(paragraphStart)?.contains(event.target))) paragraphStart = null;
+            if (pending && event.target !== pending.editor &&
+                (pending.editor.isConnected || !currentScope(pending)?.contains(event.target) || !editorFor(event.target))) cancel();
+        });
+        listen('click', capture);
+        listen('input', capture);
+    }
+
+    function hasReplyEditor(scope) {
+        if (!scope) return false;
+        const visibleEditor = editor => !editor.closest('[hidden],[inert],[aria-hidden="true"]')
+            && !isScenePainterNode(editor)
+            && (editor === document.activeElement || editor.getClientRects().length > 0);
+        return (scope.matches?.(CSP_REPLY_EDITOR) && visibleEditor(scope))
+            || Array.from(scope.querySelectorAll(CSP_REPLY_EDITOR)).some(visibleEditor);
+    }
+
+    function deferReplyUpdates(node) {
+        if (!node?.isConnected) return false;
+        const scope = getMessageGroupContainer(node) || node.closest('.wrtn-markdown') || node;
+        const active = document.activeElement?.closest?.(CSP_REPLY_EDITOR);
+        const separateEditor = active && !getMessageGroupContainer(active) && !active.closest('.wrtn-markdown')
+            && !isScenePainterNode(active) && !isComposerNode(active);
+        if (!separateEditor && !hasReplyEditor(scope) && !node.closest(CSP_REPLY_EDITOR)
+            && !Array.from(document.querySelectorAll(CSP_REPLY_DIALOG)).some(hasReplyEditor)) return false;
+        cspDeferredEditScopes.add(scope);
+        return true;
+    }
+
+    function resumeReplyUpdates() {
+        for (const scope of cspDeferredEditScopes) {
+            if (scope.isConnected && deferReplyUpdates(scope)) continue;
+            cspDeferredEditScopes.delete(scope);
+            if (!scope.isConnected || !isEnabled()) continue;
+            scheduleMessageInject(0, [scope]);
+            for (const markdown of queryAllIncludingRoot(scope, '.wrtn-markdown')) {
+                const key = getMessageKey(markdown);
+                if (getSceneRecords()[key]) enqueueSceneRestore(markdown, key);
+            }
+        }
+    }
+
     function enqueueSceneRestore(markdown, knownKey = '') {
-        if (!markdown || !markdown.isConnected) return;
-        if (cspRestoreQueuedMarkdowns.has(markdown)) return;
+        if (!markdown?.isConnected || deferReplyUpdates(markdown) || cspRestoreQueuedMarkdowns.has(markdown)) return;
         const key = knownKey || getMessageKey(markdown);
         if (!key) return;
         const roomId = getRoomId();
@@ -10179,9 +10466,13 @@ ${JSON.stringify(safePlan, null, 2)}
                 const key = item?.key || '';
                 if (markdown) cspRestoreQueuedMarkdowns.delete(markdown);
                 if (!markdown || !markdown.isConnected || item.roomId !== getRoomId()) continue;
-                if (markdown.querySelector('.csp-generated-scene-image')) continue;
                 try {
-                    await reapplySavedScene(markdown, null, null, key);
+                    if (markdown.querySelector('.csp-generated-scene-image')) {
+                        const record = getSceneRecords()[key];
+                        if (record && getMessageKey(markdown) === key) await refreshInlineSceneImages(key, null, record, '', markdown);
+                    } else {
+                        await reapplySavedScene(markdown, null, null, key);
+                    }
                 } catch (err) {
                     console.warn('[Crack Scene Painter] scene restore failed:', err);
                 }
@@ -10198,10 +10489,10 @@ ${JSON.stringify(safePlan, null, 2)}
     }
 
     async function reapplySavedScene(markdown, recordOverride = null, recordsOverride = null, knownKey = '') {
-        if (!markdown?.isConnected) return;
+        if (!markdown?.isConnected || deferReplyUpdates(markdown)) return;
         const roomId = getRoomId();
         const key = knownKey || getMessageKey(markdown);
-        const targetValid = () => roomId === getRoomId() && markdown.isConnected && getMessageKey(markdown) === key;
+        const targetValid = () => roomId === getRoomId() && markdown.isConnected && !deferReplyUpdates(markdown) && getMessageKey(markdown) === key;
         const records = recordsOverride || getSceneRecords();
         const record = recordOverride || records[key];
         if (!record) return;
@@ -10298,6 +10589,7 @@ ${JSON.stringify(safePlan, null, 2)}
         let migratedRecords = false;
 
         bubbles.forEach(bubble => {
+            if (deferReplyUpdates(bubble)) return;
             const markdown = getDirectMarkdown(bubble);
             if (!markdown || !isLikelyAssistantMarkdown(markdown) || isUserBubble(bubble)) return;
 
@@ -10731,12 +11023,18 @@ ${JSON.stringify(safePlan, null, 2)}
     }
 
     function handleObservedMutations(mutations) {
+        resumeReplyUpdates();
         let needMenu = false;
         const messageScopes = new Set();
         for (const mutation of mutations) {
             if (mutationOwnsOnlyCspNodes(mutation)) continue;
             const target = getMutationElement(mutation.target);
+            if (mutation.type === 'attributes' && !target?.closest?.('[data-message-group-id],.wrtn-markdown')) continue;
             const group = target?.closest?.('[data-message-group-id]');
+            const markdown = target?.closest?.('.wrtn-markdown');
+            if ((group || markdown) && deferReplyUpdates(group || markdown)) continue;
+            const inline = markdown?.querySelector('.csp-generated-scene-image');
+            if (inline && isEnabled()) enqueueSceneRestore(markdown, inline.getAttribute('data-message-key'));
             if (group) { messageScopes.add(group); continue; }
             if (!needMenu && mutationTouchesMenuArea(mutation)) needMenu = true;
             collectAssistantMutationScopes(mutation).forEach(scope => messageScopes.add(scope));
@@ -11036,7 +11334,7 @@ ${JSON.stringify(safePlan, null, 2)}
 
     function closeV35(){cspV35Root?.__v35ViewportCleanup?.();cspV35Root?.querySelector('.v35-menu')?.__v35Cleanup?.();stopV35ThemeSync();try{cspV35CanvasObserver?.disconnect()}catch(_){}cspV35CanvasObserver=null;cspV35RefineDialog?.close?.(null);cspV35RefineDialog=null;try{cspV35Root?.__v35ThumbObserver?.disconnect()}catch(_){}releaseGalleryThumbUrls();cspV35ImageSrcCache.clear();cspV35Root?.remove();cspV35Root=null;cspV35Viewer=null;document.documentElement.style.overflow=''}
     function exitV35Studio(){cspV35Session?.batchController?.abort();closeV35();cspV35Session=null}
-    function mountV35(kind=''){ensureV35Styles();closeV35();const root=document.createElement('div');root.id='csp-v35-root';root.className=v35ThemeClass();const app=document.createElement('div');app.className=`v35-app ${kind}`.trim();root.appendChild(app);document.body.appendChild(root);document.documentElement.style.overflow='hidden';cspV35Root=root;bindV35Viewport(root);applyV35Theme(root);startV35ThemeSync();root.addEventListener('mousedown',e=>{if(e.target===root)closeV35()});return{root,app}}
+    function mountV35(kind=''){ensureV35Styles();closeV35();const root=document.createElement('div');root.id='csp-v35-root';root.className=v35ThemeClass();const app=document.createElement('div');app.className=`v35-app ${kind}`.trim();root.appendChild(app);document.body.appendChild(root);document.documentElement.style.overflow='hidden';cspV35Root=root;bindV35Viewport(root);startV35ThemeSync();root.addEventListener('mousedown',e=>{if(e.target===root)closeV35()});return{root,app}}
 
     // ── 할당량 · 예산 표시용 헬퍼 (표시 전용, 생성 로직과 무관) ──
     function v35EstimateTokens(text){
@@ -11131,21 +11429,21 @@ ${JSON.stringify(safePlan, null, 2)}
         const batteryUnknown=eligibleV5Quota&&(quota.mode==='loading'||quota.mode==='unknown');
         const needsAnlasNow=total>0&&!(nowUsesBattery||baseGenerationFree);
         const costLine=total<=0
-            ? '0 Anlas'
+            ? '0 안라스'
             : (nowUsesBattery
-                ? `배터리 사용 · Anlas 사용 시 예상 ${total} Anlas`
+                ? `배터리 사용 · 안라스 사용 시 예상 ${total} 안라스`
                 : (batteryUnknown
-                    ? `Anlas 기준 예상 ${total} Anlas`
-                    : `예상 ${total} Anlas`));
+                    ? `안라스 기준 예상 ${total} 안라스`
+                    : `예상 ${total} 안라스`));
         const chipText=total<=0?'0':`예상 ${total}`;
         const hint=[
             `${Math.max(1,Number(settings.width||832))}×${Math.max(1,Number(settings.height||1216))}`,
-            `${Math.max(1,Number(settings.steps||28))} steps`,
+            `${Math.max(1,Number(settings.steps||28))}단계`,
             samples>1?`${samples}장 생성`:'1장 생성',
             family==='v5'?'V5 1.5배 기준':'V4.5 기준'
         ];
-        if(baseGenerationFree)hint.push('Opus 무료 조건으로 기본 생성비 0');
-        if(preciseExtra>0)hint.push(`Precise Reference ${refCount}장 +${preciseExtra} Anlas`);
+        if(baseGenerationFree)hint.push('오푸스 구독의 무료 조건으로 기본 생성비 0');
+        if(preciseExtra>0)hint.push(`정밀 참고 이미지 ${refCount}장 +${preciseExtra} 안라스`);
         if(batteryUnknown)hint.push('배터리 적용 여부 확인 전');
         return {family,tier,samples,refCount,preciseExtra,basePerImage,baseTotal,total,baseGenerationFree,eligibleV5Quota,nowUsesBattery,batteryUnknown,needsAnlasNow,costLine,chipText,hint:hint.join(' · ')};
     }
@@ -11183,13 +11481,13 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
             session.quota = { ...(account.quota || { status: 'unavailable' }), tier: account.tier };
             if (force) {
                 session.quotaRefreshStatus = session.quota.status === 'unavailable'
-                    ? 'NovelAI 응답에서 배터리 잔량을 확인할 수 없었어.'
-                    : `잔량 확인 완료 · Anlas ${Number(account.total).toLocaleString()}`;
+                    ? 'NovelAI 응답에서 배터리 잔량을 확인할 수 없었습니다.'
+                    : `잔량 확인 완료 · 안라스 ${Number(account.total).toLocaleString()}`;
             }
         } catch (_) {
             if (!isCurrent()) return;
             if (!force || !session.quota) session.quota = { status: 'unavailable' };
-            if (force) session.quotaRefreshStatus = '새로고침 실패 · 잠시 후 다시 시도해줘.';
+            if (force) session.quotaRefreshStatus = '새로고침 실패 · 잠시 후 다시 시도해 주세요.';
         } finally {
             if (isCurrent()) {
                 session.quotaRefreshing = false;
@@ -11232,8 +11530,8 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
     function v35QuotaChipHtml(){
         const v=v35QuotaView();
         if(v.mode==='loading')return `<span class="q-chip" id="v35-quota-chip"><span class="minibar"><i style="width:0%"></i></span>확인 중</span>`;
-        if(v.mode==='anlas')return `<span class="q-chip" id="v35-quota-chip" title="Opus 등급이 아니라 V5 배터리는 적용되지 않아">💠 Anlas</span>`;
-        if(v.mode==='unknown')return `<span class="q-chip" id="v35-quota-chip" title="구독 정보를 읽지 못했어. 생성은 그대로 돼.">🔋 확인 불가</span>`;
+        if(v.mode==='anlas')return `<span class="q-chip" id="v35-quota-chip" title="V5 배터리는 오푸스 구독에서만 쓸 수 있습니다">💠 안라스</span>`;
+        if(v.mode==='unknown')return `<span class="q-chip" id="v35-quota-chip" title="구독 정보를 읽지 못했습니다. 이미지는 계속 생성할 수 있습니다.">🔋 확인 불가</span>`;
         const tone=v.status==='exhausted'?'dgr':(v.status==='low'?'warn':'');
         return `<span class="q-chip ${tone}" id="v35-quota-chip"><span class="minibar"><i class="${tone}" style="width:${v.percent}%"></i></span><b>${v.percent}%</b></span>`;
     }
@@ -11254,10 +11552,10 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
 
     function v35CostSuffixHtml(){
         const c=v35EstimatedAnlas();
-        if(c.total<=0)return ` <span class="bsub">0 Anlas</span>`;
-        if(c.nowUsesBattery)return ` <span class="bsub">Anlas 시 예상 ${c.total}</span>`;
-        if(c.batteryUnknown)return ` <span class="bsub">Anlas 기준 예상 ${c.total}</span>`;
-        return ` <span class="bsub">예상 ${c.total} Anlas</span>`;
+        if(c.total<=0)return ` <span class="bsub">0 안라스</span>`;
+        if(c.nowUsesBattery)return ` <span class="bsub">안라스 사용 시 예상 ${c.total}</span>`;
+        if(c.batteryUnknown)return ` <span class="bsub">안라스 기준 예상 ${c.total}</span>`;
+        return ` <span class="bsub">예상 ${c.total} 안라스</span>`;
     }
 
     function v35GenerateToneClass(){
@@ -11267,7 +11565,7 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
 
     function v35GenerateLabelHtml(){
         const c=v35EstimatedAnlas(),b=v35PromptBudget();
-        const main=b.status==='over'?'✨ 그래도 생성':(c.needsAnlasNow&&c.family==='v5'?'✨ Anlas로 생성':'✨ 이미지 생성');
+        const main=b.status==='over'?'✨ 그래도 생성':(c.needsAnlasNow&&c.family==='v5'?'✨ 안라스로 생성':'✨ 이미지 생성');
         const extra=b.status==='over'?` · 프롬프트 약 ${b.used-b.limit} 토큰 초과`:'';
         return `<span class="bstack">${main}<span class="bsub">${escapeHtml(c.costLine)}${extra}</span></span>`;
     }
@@ -11297,16 +11595,16 @@ ${foot?`<div class="gfoot ${tone==='ok'?'':tone}">${foot}</div>`:''}
         const height=Math.max(1,Number(cspV35Session?.generation?.height||1216));
         const steps=Math.max(1,Number(cspV35Session?.generation?.steps||28));
         const samples=Math.max(1,Number(cspV35Session?.generation?.nSamples||cspV35Session?.generation?.n_samples||1));
-        const costBadge=c.total<=0?'0 Anlas':`${c.total} Anlas`;
+        const costBadge=c.total<=0?'0 안라스':`${c.total} 안라스`;
         const costBadgeTone=c.total<=0?'o':(c.needsAnlasNow?'w':'o');
-        const costFoot=[`${width} × ${height}`,`${steps} steps`,samples>1?`${samples}장`:'1장',c.family==='v5'?'V5 예상가는 V4.5 기준의 1.5배':'V4.5 예상가'].join(' · ');
-        const costNote=[c.costLine,c.preciseExtra>0?`Precise Reference ${c.refCount}장 +${c.preciseExtra} Anlas`:'',c.baseGenerationFree?'Opus 무료 조건으로 기본 생성비는 0':''].filter(Boolean).join(' · ');
+        const costFoot=[`${width} × ${height}`,`${steps}단계`,samples>1?`${samples}장`:'1장',c.family==='v5'?'V5 예상가는 V4.5 기준의 1.5배':'V4.5 예상가'].join(' · ');
+        const costNote=[c.costLine,c.preciseExtra>0?`정밀 참고 이미지 ${c.refCount}장 +${c.preciseExtra} 안라스`:'',c.baseGenerationFree?'오푸스 구독의 무료 조건으로 기본 생성비는 0':''].filter(Boolean).join(' · ');
         const costCard=`<div class="card"><div class="hd">💠 예상 생성 비용<div class="grow"></div><span class="badge ${costBadgeTone}">${escapeHtml(costBadge)}</span></div><div class="gfoot">${escapeHtml(costFoot)}</div><div class="gfoot ${c.needsAnlasNow?'warn':''}">${escapeHtml(costNote)}</div></div>`;
         const refreshing = !!cspV35Session?.quotaRefreshing;
         const refreshButton = `<button type="button" class="btn" id="v35-quota-refresh" ${refreshing ? 'disabled' : ''}>${refreshing ? '잔량 확인 중…' : '배터리 잔량 새로고침'}</button>`;
         if(v.mode==='loading')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리</div><div class="gfoot">확인 중…</div></div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
-        if(v.mode==='anlas')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge">${escapeHtml(v.tier||'')}</span></div><div class="gfoot">Opus 등급이 아니라 V5 배터리는 적용되지 않아.</div></div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
-        if(v.mode==='unknown')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge">확인 불가</span></div><div class="gfoot">구독 정보를 읽지 못했어. 생성은 그대로 돼.</div>${refreshButton}</div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
+        if(v.mode==='anlas')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge">${escapeHtml(({opus:'오푸스',scroll:'스크롤',tablet:'태블릿',unknown:'등급 미확인'})[v.tier] || v.tier || '')}</span></div><div class="gfoot">V5 배터리는 오푸스 구독에서만 쓸 수 있습니다.</div></div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
+        if(v.mode==='unknown')return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge">확인 불가</span></div><div class="gfoot">구독 정보를 읽지 못했습니다. 이미지는 계속 생성할 수 있습니다.</div>${refreshButton}</div><div class="card"><div class="hd">👥 캐릭터 슬롯<div class="grow"></div><span class="badge">${b.charCount} / ${b.maxCharacters}명</span></div>${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</div>`;
         const tone=v.status==='exhausted'?'dgr':(v.status==='low'?'warn':'ok');
         const foot=v.minutesPerPercent?`1%당 ${v.minutesPerPercent}분 회복${v.imagesPerDay?` · 하루 약 ${v.imagesPerDay}장`:''}`:'';
         return `${costCard}<div class="card"><div class="hd">🔋 V5 배터리<div class="grow"></div><span class="badge ${tone==='ok'?'o':(tone==='warn'?'w':'d')}">${v.status==='exhausted'?'소진':(v.status==='low'?'부족':'정상')}</span></div>
@@ -11363,7 +11661,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             pctEl.textContent = '';
         }
 
-        if (anlasEl) anlasEl.textContent = `Anlas ${formatV35CompactNumber(account?.total || 0)}`;
+        if (anlasEl) anlasEl.textContent = `안라스 ${formatV35CompactNumber(account?.total || 0)}`;
 
         const detail = [];
         if (isV5 && hasPercent) {
@@ -11373,7 +11671,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         } else if (isV5 && quota.status === 'not_applicable') {
             detail.push('현재 구독에서는 V5 무료 할당량이 적용되지 않음');
         }
-        detail.push(`잔여 Anlas ${Number(account?.total || 0).toLocaleString()}`);
+        detail.push(`잔여 안라스 ${Number(account?.total || 0).toLocaleString()}`);
         el.title = detail.join(' · ') + ' · 클릭해서 새로고침';
     }
 
@@ -11386,8 +11684,8 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             const pctEl = el.querySelector('.nai-usage-pct');
             const anlasEl = el.querySelector('.nai-usage-anlas');
             if (pctEl) pctEl.textContent = '미연결';
-            if (anlasEl) anlasEl.textContent = 'NAI 토큰 필요';
-            el.title = '설정에서 NovelAI Persistent API Token을 입력해줘.';
+            if (anlasEl) anlasEl.textContent = '노벨AI 인증 토큰 필요';
+            el.title = '설정에서 NovelAI Persistent API Token을 입력해 주세요.';
             return;
         }
 
@@ -11407,13 +11705,13 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             const anlasEl = el.querySelector('.nai-usage-anlas');
             if (pctEl) pctEl.textContent = '오류';
             if (anlasEl) anlasEl.textContent = '계정 조회 실패';
-            el.title = `NAI 계정 조회 실패 · ${err?.message || err} · 클릭해서 다시 시도`;
+            el.title = `노벨AI 계정 조회 실패 · ${err?.message || err} · 클릭해서 다시 시도`;
         } finally {
             if (el.isConnected) delete el.dataset.loading;
         }
     }
 
-    // 스튜디오가 열려 있는 동안 기록 원본(data URL)을 imageId별로 한 번만 IndexedDB에서 읽는다(최대 기록 장수만큼, closeV35에서 비움).
+    // 스튜디오가 열려 있는 동안 기록 원본(data URL)을 imageId별로 한 번만 IndexedDB에서 읽는다(최근 원본 3장만 보관하고 closeV35에서 비움).
     const cspV35ImageSrcCache = new Map();
     function getV35StudioImageSrc(rec, index) {
         const id = String(rec?.history?.[index]?.imageId || '');
@@ -11422,7 +11720,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             const drop = () => { if (cspV35ImageSrcCache.get(id) === pending) cspV35ImageSrcCache.delete(id); };
             const pending = getRecordImageSrc(rec, index).then(src => { if (!src) drop(); return src; }, err => { drop(); throw err; });
             cspV35ImageSrcCache.set(id, pending);
-            while (cspV35ImageSrcCache.size > CSP_MAX_IMAGE_HISTORY) cspV35ImageSrcCache.delete(cspV35ImageSrcCache.keys().next().value);
+            while (cspV35ImageSrcCache.size > 3) cspV35ImageSrcCache.delete(cspV35ImageSrcCache.keys().next().value);
         }
         return cspV35ImageSrcCache.get(id);
     }
@@ -11490,7 +11788,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         if(prev&&prev!==slot&&prev.__v35Src===s.currentImageSrc){slot.replaceWith(prev);return}
         slot.__v35Src=s.currentImageSrc;slot.src=s.currentImageSrc;
     }
-    function renderV35Studio(){if(!cspV35Session)return;const s=cspV35Session,reused=reuseV35StudioRoot(s),keepFocus=reused?captureV35Focus(reused.app):null,scrollTop=reused?.app.querySelector('.studio')?.scrollTop,quickOffset=reused?.app.querySelector('.studio-quick')?.scrollLeft,prevImg=reused?reused.app.querySelector('#v35-main-img'):null,{root,app}=reused||mountV35();root.__v35Session=s;root.dataset.view='studio';const model=v35Model(),fam=getNaiModelCapability(model).family,uc=normalizeNaiUcPresetForModel(s.generation.ucPreset,model),subOpen=isV35SubtitleOpen(s);app.innerHTML=`<div class="v35-top"><div class="v35-brand">🎨 Scene Painter <small>스튜디오</small></div><div class="studio-quick"><select class="select" id="v35-q-model" style="width:175px">${buildNaiModelOptionsHtml(model)}</select><select class="select" id="v35-q-size" style="width:145px"><option value="portrait" ${s.generation.width==832&&s.generation.height==1216?'selected':''}>832 × 1216</option><option value="square" ${s.generation.width==1024&&s.generation.height==1024?'selected':''}>1024 × 1024</option><option value="landscape" ${s.generation.width==1216&&s.generation.height==832?'selected':''}>1216 × 832</option><option value="custom">직접 입력</option></select>${fam==='v5'?`<select class="select" id="v35-q-quality" style="width:130px"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>품질 · 없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>품질 · 라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>품질 · 표준</option></select>`:`<button class="btn" id="v35-q-quality-toggle">품질 태그 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<select class="select" id="v35-q-uc" style="width:160px">${buildNaiUcPresetOptionsHtml(uc,model)}</select><div class="grow"></div>${v35QuotaChipHtml()}${v35BudgetChipHtml()}${v35CostChipHtml()}</div><button class="btn ghost" id="v35-gallery-open">🖼 갤러리</button><button class="btn ghost" id="v35-settings-open">⚙ 설정</button><button class="iconbtn" id="v35-close">×</button></div><div class="studio ${s.tool?'panel':''}"><div class="rail"><button class="iconbtn ${s.tool==='scene'?'active':''}" data-tool="scene" title="장면">🎬</button><button class="iconbtn ${s.tool==='characters'?'active':''}" data-tool="characters" title="캐릭터">👥</button><button class="iconbtn ${s.tool==='context'?'active':''}" data-tool="context" title="장면 정보">🌐</button><div class="grow"></div><button class="iconbtn ${s.tool==='raw'?'active':''}" data-tool="raw" title="원문 / 디버그">⌘</button></div>${s.tool?'<aside class="context-panel" id="v35-tool-panel"></aside>':''}<main class="output"><div class="canvas-wrap"><div class="canvas" id="v35-canvas" style="--iw:${Number(s.generation.width)||832};--ih:${Number(s.generation.height)||1216}">${s.currentImageSrc?`<img id="v35-main-img">${subOpen?'<canvas id="v35-sub-canvas" class="sub-canvas" title="클릭해서 대사 입력"></canvas>':''}<div class="canvas-tools"><button class="iconbtn glass" id="v35-view">⛶</button><button class="iconbtn glass" id="v35-download">↓</button><button type="button" class="iconbtn glass" id="v35-delete-image" title="선택한 이미지 삭제" aria-label="선택한 이미지 삭제" ${s.currentHistoryIndex == null || !['idle','ready'].includes(s.status) ? 'disabled' : ''}>🗑</button></div>`:`<div class="canvas-empty"><strong>생성 준비 완료</strong>장면 분석이 끝났어.<br>프롬프트를 확인하고 생성해줘.</div>`}${s.positionMode?v35PositionOverlayHtml(s):''}${!['idle','ready'].includes(s.status)&&!s.error?`<div class="loading"><div class="loading-card"><div class="spinner"></div><strong>${escapeHtml(s.statusMessage||'처리 중…')}</strong></div></div>`:''}</div>${s.error?`<div style="position:absolute;left:24px;right:24px;bottom:24px;padding:12px;border:1px solid var(--danger);border-radius:12px;background:var(--sf);color:var(--danger)">${escapeHtml(s.error)}</div>`:''}</div>${subOpen?v35SubtitleDockHtml(s):`<div class="film"><div class="film-label">🎞 장면</div><div id="v35-film" style="display:flex;gap:6px;align-items:center"></div><div class="grow"></div><button class="btn ghost tiny" id="v35-film-all">전체 기록 보기 →</button></div>`}</main><aside class="inspector"><div class="inspector-tabs"><button class="tab ${s.inspector==='prompt'?'active':''}" data-inspector="prompt">✍ 프롬프트</button><button class="tab ${s.inspector==='generate'?'active':''}" data-inspector="generate">⚙ 생성</button></div><div class="inspector-body" id="v35-inspector"></div></aside></div><div class="bottom"><button class="btn" id="v35-comic-mode"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화</button><button class="btn" id="v35-reanalyze" ${s.markdown?'':'disabled title="원래 메시지가 현재 DOM에 없어서 재분석할 수 없어."'}>↻ 요청 재분석</button><button class="btn ${subOpen?'is-on':''}" id="v35-subtitle" ${s.currentImageSrc?'':'disabled'} title="이미지 하단에 영화 자막 넣기">💬 텍스트 편집</button><span class="help" id="v35-dirty">${s.promptDirty||s.negativeDirty||s.characterDirty?'● 프롬프트 수정됨':''}</span><div class="nai-usage" id="v35-nai-usage" title="클릭해서 NAI 할당량/Anlas 새로고침"><span class="nai-usage-label">${fam==='v5'?'V5 할당량':'NAI'}</span>${fam==='v5'?'<span class="nai-usage-track"><i class="nai-usage-fill"></i></span>':''}<b class="nai-usage-pct">…</b><span class="nai-usage-anlas">Anlas …</span></div><div class="grow"></div><button class="btn" id="v35-reroll" ${s.currentImageSrc?'':'disabled'}>🎲 같은 설정으로 리롤${v35CostSuffixHtml()}</button><button class="btn ${v35GenerateToneClass()}" id="v35-generate">${v35GenerateLabelHtml()}</button>${s.markdown ? '<button class="btn" id="v35-generate-batch" title="답변에서 다른 장면을 골라 최대 세 장 만들기" ' + (['idle','ready'].includes(s.status) ? '' : 'disabled') + '>여러 장 생성</button>' : ''}</div>`;placeV35MainImage(root,s,prevImg);bindV35Studio(root);renderV35ToolPanel(root);renderV35Inspector(root);renderV35Film(root);bindV35CanvasFit(root);bindV35Subtitle(root);restoreV35Focus(app,keepFocus);if(scrollTop)app.querySelector('.studio').scrollTop=scrollTop;if(quickOffset)app.querySelector('.studio-quick').scrollLeft=quickOffset;refreshV35NaiUsage(root);hydrateV35CurrentImageFromHistory(s)}
+    function renderV35Studio(){if(!cspV35Session)return;const s=cspV35Session,reused=reuseV35StudioRoot(s),keepFocus=reused?captureV35Focus(reused.app):null,scrollTop=reused?.app.querySelector('.studio')?.scrollTop,quickOffset=reused?.app.querySelector('.studio-quick')?.scrollLeft,prevImg=reused?reused.app.querySelector('#v35-main-img'):null,{root,app}=reused||mountV35();root.__v35Session=s;root.dataset.view='studio';const model=v35Model(),fam=getNaiModelCapability(model).family,uc=normalizeNaiUcPresetForModel(s.generation.ucPreset,model),subOpen=isV35SubtitleOpen(s);app.innerHTML=`<div class="v35-top"><div class="v35-brand">🎨 장면 삽화 <small>스튜디오</small></div><div class="studio-quick"><select class="select" id="v35-q-model" style="width:175px">${buildNaiModelOptionsHtml(model)}</select><select class="select" id="v35-q-size" style="width:145px"><option value="portrait" ${s.generation.width==832&&s.generation.height==1216?'selected':''}>832 × 1216</option><option value="square" ${s.generation.width==1024&&s.generation.height==1024?'selected':''}>1024 × 1024</option><option value="landscape" ${s.generation.width==1216&&s.generation.height==832?'selected':''}>1216 × 832</option><option value="custom">직접 입력</option></select>${fam==='v5'?`<select class="select" id="v35-q-quality" style="width:130px"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>품질 · 없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>품질 · 라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>품질 · 표준</option></select>`:`<button class="btn" id="v35-q-quality-toggle">품질 태그 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<select class="select" id="v35-q-uc" style="width:160px">${buildNaiUcPresetOptionsHtml(uc,model)}</select><div class="grow"></div>${v35QuotaChipHtml()}${v35BudgetChipHtml()}${v35CostChipHtml()}</div><button class="btn ghost" id="v35-gallery-open">🖼 갤러리</button><button class="btn ghost" id="v35-settings-open">⚙ 설정</button><button class="iconbtn" id="v35-close">×</button></div><div class="studio ${s.tool?'panel':''}"><div class="rail"><button class="iconbtn ${s.tool==='scene'?'active':''}" data-tool="scene" title="장면">🎬</button><button class="iconbtn ${s.tool==='characters'?'active':''}" data-tool="characters" title="캐릭터">👥</button><button class="iconbtn ${s.tool==='context'?'active':''}" data-tool="context" title="장면 정보">🌐</button><div class="grow"></div><button class="iconbtn ${s.tool==='raw'?'active':''}" data-tool="raw" title="원문 / 디버그">⌘</button></div>${s.tool?'<aside class="context-panel" id="v35-tool-panel"></aside>':''}<main class="output"><div class="canvas-wrap"><div class="canvas" id="v35-canvas" style="--iw:${Number(s.generation.width)||832};--ih:${Number(s.generation.height)||1216}">${s.currentImageSrc?`<img id="v35-main-img">${subOpen?'<canvas id="v35-sub-canvas" class="sub-canvas" title="클릭해서 대사 입력"></canvas>':''}<div class="canvas-tools"><button class="iconbtn glass" id="v35-view">⛶</button><button class="iconbtn glass" id="v35-download">↓</button><button type="button" class="iconbtn glass" id="v35-delete-image" title="선택한 이미지 삭제" aria-label="선택한 이미지 삭제" ${s.currentHistoryIndex == null || !['idle','ready'].includes(s.status) ? 'disabled' : ''}>🗑</button></div>`:`<div class="canvas-empty"><strong>생성 준비 완료</strong>장면 분석이 끝났습니다.<br>프롬프트를 확인하고 생성해 주세요.</div>`}${s.positionMode?v35PositionOverlayHtml(s):''}${!['idle','ready'].includes(s.status)&&!s.error?`<div class="loading"><div class="loading-card"><div class="spinner"></div><strong>${escapeHtml(s.statusMessage||'처리 중…')}</strong></div></div>`:''}</div>${s.error?`<div style="position:absolute;left:24px;right:24px;bottom:24px;padding:12px;border:1px solid var(--danger);border-radius:12px;background:var(--sf);color:var(--danger)">${escapeHtml(s.error)}</div>`:''}</div>${subOpen?v35SubtitleDockHtml(s):`<div class="film"><div class="film-label">🎞 장면</div><div id="v35-film" style="display:flex;gap:6px;align-items:center"></div><div class="grow"></div><button class="btn ghost tiny" id="v35-film-all">전체 기록 보기 →</button></div>`}</main><aside class="inspector"><div class="inspector-tabs"><button class="tab ${s.inspector==='prompt'?'active':''}" data-inspector="prompt">✍ 프롬프트</button><button class="tab ${s.inspector==='generate'?'active':''}" data-inspector="generate">⚙ 생성</button></div><div class="inspector-body" id="v35-inspector"></div></aside></div><div class="bottom"><button class="btn" id="v35-comic-mode"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화</button><button class="btn" id="v35-reanalyze" ${s.markdown?'':'disabled title="화면에 원래 메시지가 없어서 다시 분석할 수 없습니다."'}>↻ 요청 재분석</button><button class="btn ${subOpen?'is-on':''}" id="v35-subtitle" ${s.currentImageSrc?'':'disabled'} title="이미지 하단에 영화 자막 넣기">💬 텍스트 편집</button><span class="help" id="v35-dirty">${s.promptDirty||s.negativeDirty||s.characterDirty?'● 프롬프트 수정됨':''}</span><div class="nai-usage" id="v35-nai-usage" title="클릭해서 노벨AI 할당량/안라스 새로고침"><span class="nai-usage-label">${fam==='v5'?'V5 할당량':'NAI'}</span>${fam==='v5'?'<span class="nai-usage-track"><i class="nai-usage-fill"></i></span>':''}<b class="nai-usage-pct">…</b><span class="nai-usage-anlas">안라스 …</span></div><div class="grow"></div><button class="btn" id="v35-reroll" ${s.currentImageSrc?'':'disabled'}>🎲 같은 설정으로 리롤${v35CostSuffixHtml()}</button><button class="btn ${v35GenerateToneClass()}" id="v35-generate">${v35GenerateLabelHtml()}</button>${s.markdown ? '<button class="btn" id="v35-generate-batch" title="답변에서 다른 장면을 골라 최대 세 장 만들기" ' + (['idle','ready'].includes(s.status) ? '' : 'disabled') + '>여러 장 생성</button>' : ''}</div>`;placeV35MainImage(root,s,prevImg);bindV35Studio(root);renderV35ToolPanel(root);renderV35Inspector(root);renderV35Film(root);bindV35CanvasFit(root);bindV35Subtitle(root);restoreV35Focus(app,keepFocus);if(scrollTop)app.querySelector('.studio').scrollTop=scrollTop;if(quickOffset)app.querySelector('.studio-quick').scrollLeft=quickOffset;refreshV35NaiUsage(root);hydrateV35CurrentImageFromHistory(s)}
     function renderV35ToolPanel(root){
         const p=root.querySelector('#v35-tool-panel'),s=cspV35Session;
         if(!p||!s.tool)return;
@@ -11521,9 +11819,9 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
                 <div class="field"><label>최근 대화</label><div>현재 턴 이전 최근 ${recentCount}개 메시지를 참고${recentCount>=CSP_VISUAL_CONTEXT_LIMITS.recentFactMessages?' (최대 범위)':''}</div></div>
             </div>
             <div class="section"><div class="section-title">🧭 해석된 장면</div>${rows.length?rows.map(r=>`<div style="display:grid;grid-template-columns:22px 1fr auto;gap:8px;padding:8px 0;border-bottom:1px solid var(--line2)"><div>${r.ic}</div><div>${escapeHtml(r.v)}</div><span class="badge ${['RECENT','TARGET'].includes(r.src)?'accent':''}">${escapeHtml(v35SourceLabel(r.src))}</span></div>`).join(''):'<div class="help">표시할 장면 정보 없음</div>'}</div>
-            <div class="section"><div class="section-title">🧩 추가 설정</div><div class="help">세계관 기본 설정 ${s.room.visualContext?.worldProfile?.enabled!==false?'사용':'사용 안 함'}</div><div class="help">적용된 시각 설정 ${visualSettingCount}건</div><div class="help">현재 상태는 최신 장면의 물리 상태만 보조로 참고해.</div></div>`;
+            <div class="section"><div class="section-title">🧩 추가 설정</div><div class="help">세계관 기본 설정 ${s.room.visualContext?.worldProfile?.enabled!==false?'사용':'사용 안 함'}</div><div class="help">적용된 시각 설정 ${visualSettingCount}건</div><div class="help">현재 상태는 최신 장면의 물리 상태만 보조로 참고합니다.</div></div>`;
         }else{
-            p.innerHTML=`<div class="panel-head"><h3>⌘ 원본 정보 / 디버그</h3><button class="iconbtn" style="margin-left:auto" data-close-tool>×</button></div><div class="field"><label>ScenePlan 원본</label><textarea class="ta editor" readonly>${escapeHtml(JSON.stringify(plan,null,2))}</textarea></div>`;
+            p.innerHTML=`<div class="panel-head"><h3>⌘ 원본 정보 / 디버그</h3><button class="iconbtn" style="margin-left:auto" data-close-tool>×</button></div><div class="field"><label>장면 계획 원본</label><textarea class="ta editor" readonly>${escapeHtml(JSON.stringify(plan,null,2))}</textarea></div>`;
         }
         bindV35ToolPanel(p);v35AugmentCharactersPanel(p);
     }
@@ -11536,9 +11834,26 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         return `<div class="chipview">${head}${rest}</div>`;
     }
 
-    function renderV35Inspector(root){const b=root.querySelector('#v35-inspector'),s=cspV35Session;if(!b)return;const ps=s.promptState||{},chars=ps.charPrompts||[],storedReferenceCount=getStoredReferenceCount(chars);if(s.inspector==='prompt'){b.innerHTML=`<div class="prompt-block"><div class="prompt-head"><b>장면 프롬프트</b><div class="grow"></div><button class="btn ghost tiny" data-edit="scene">편집</button></div>${s.__edit==='scene'?`<textarea class="ta editor" id="v35-prompt-edit">${escapeHtml(ps.finalPrompt||'')}</textarea>`:`${v35ChipsHtml(ps.finalPrompt,'scene',8)}`}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>캐릭터</b><span class="badge accent">${chars.length}</span></div>${chars.map((c,i)=>`<button class="rowitem" data-edit-char="${i}"><span class="main"><span class="name">${escapeHtml(c.name||`Character ${i+1}`)}</span>${s.__charEdit===i?'':`<span class="meta">${escapeHtml((c.prompt||'').split(',').slice(0,6).join(', '))}</span>`}</span><span>›</span></button>`).join('')}${Number.isInteger(s.__charEdit)&&chars[s.__charEdit]?`<div class="section"><div class="field"><label>${escapeHtml(chars[s.__charEdit].name||'Character')} Prompt</label><textarea class="ta editor" id="v35-char-prompt">${escapeHtml(chars[s.__charEdit].prompt||'')}</textarea></div>${String(chars[s.__charEdit].uc||'').trim()?`<div class="field"><label>개별 UC</label><textarea class="ta compact" id="v35-char-uc">${escapeHtml(chars[s.__charEdit].uc)}</textarea></div>`:`<details class="slotfold"><summary class="slotline">개별 UC · 없음<span class="grow"></span><span class="badge">＋ 추가</span></summary><textarea class="ta compact" id="v35-char-uc" placeholder="이 캐릭터에만 적용할 네거티브"></textarea></details>`}</div>`:''}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>네거티브</b><div class="grow"></div><span class="badge">${escapeHtml(getNaiUcPresetLabel(s.generation.ucPreset,v35Model()).replace(' UC',''))}</span><button class="btn ghost tiny" data-edit="negative">편집</button></div>${s.__edit==='negative'?`<textarea class="ta editor" id="v35-neg-edit">${escapeHtml(ps.finalNegative||'')}</textarea>`:`${ps.finalNegative?v35ChipsHtml(ps.finalNegative,'negative',6):`<div class="prompt-preview">직접 UC 없음 · preset만 적용</div>`}`}${v35PromptGaugeHtml()}</div>${isNaiV5Model(v35Model())?`${(()=>{const cap=s.plan.render?.caption||s.plan.composition?.caption||'';return cap?`<div class="prompt-block"><div class="prompt-head"><b>V5 캡션</b></div><div class="prompt-preview">${escapeHtml(cap)}</div></div>`:`<div class="prompt-block"><div class="slotline is-static">V5 캡션 · 없음</div></div>`})()}`:''}`}else{const m=v35Model(),fam=getNaiModelCapability(m).family;b.innerHTML=`<div id="v35-generate-summary">${v35GenerateInspectorSummaryHtml()}</div><div class="gfoot" id="v35-quota-refresh-status" role="status">${escapeHtml(s.quotaRefreshStatus||'')}</div><details class="generation-settings" ${s.generationSettingsOpen!==false?'open':''}><summary class="section-title">⚙ 생성 설정</summary><div class="section"><div class="field"><label for="v35-g-model">모델</label><select class="select" id="v35-g-model">${buildNaiModelOptionsHtml(m)}</select>${!supportsNaiPreciseReference(m)&&storedReferenceCount?`<span class="help">레퍼런스 ${storedReferenceCount}개 저장됨 · V5 미지원</span>`:''}</div><div class="grid2"><div class="field"><label>너비</label><input class="input" id="v35-g-width" type="number" value="${Number(s.generation.width)||832}"></div><div class="field"><label>높이</label><input class="input" id="v35-g-height" type="number" value="${Number(s.generation.height)||1216}"></div></div>${fam==='v5'?`<div class="field"><label>품질</label><select class="select" id="v35-g-quality"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>표준</option></select></div>`:`<button class="btn" id="v35-g-quality-toggle">품질 태그 추가 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<div class="field"><label>UC 프리셋</label><select class="select" id="v35-g-uc">${buildNaiUcPresetOptionsHtml(s.generation.ucPreset,m)}</select></div><div class="field"><label>시드</label><input class="input mono" id="v35-g-seed" value="${escapeHtml(s.generation.seed||'')}" placeholder="랜덤"></div></div><div class="section"><button class="btn ghost" id="v35-advanced" style="justify-content:flex-start">고급 설정 <span class="grow"></span><span class="help">${Number(s.generation.steps)||28} 스텝 · ${escapeHtml(s.generation.sampler||'')}</span> ${s.advanced?'⌄':'›'}</button>${s.advanced?`<div class="grid2"><div class="field"><label>스텝</label><input class="input" id="v35-g-steps" type="number" value="${Number(s.generation.steps)||28}"></div><div class="field"><label>가이던스</label><input class="input" id="v35-g-scale" type="number" step="0.1" value="${Number(s.generation.scale)||5}"></div></div><div class="field"><label>샘플러</label><select class="select" id="v35-g-sampler">${v35SamplerOptions(s.generation.sampler)}</select></div><div class="field"><label>노이즈 스케줄</label><select class="select" id="v35-g-noise">${v35NoiseOptions(s.generation.noiseSchedule)}</select></div><div class="field"><label>가이던스 리스케일</label><input class="input" id="v35-g-rescale" type="number" step="0.02" value="${Number(s.generation.guidanceRescale)||0}"></div>`:''}</div></details>`}v35InjectPromptTools(b);bindV35Inspector(b)}
-    function v35SamplerOptions(cur){const vals=['k_euler_ancestral','k_euler','k_dpmpp_2s_ancestral','k_dpmpp_2m','k_dpmpp_sde','ddim_v3'];cur=String(cur||'k_euler_ancestral');if(!vals.includes(cur))vals.unshift(cur);return vals.map(v=>`<option value="${escapeHtml(v)}" ${v===cur?'selected':''}>${escapeHtml(v)}</option>`).join('')}
-    function v35NoiseOptions(cur){const vals=['karras','native','exponential','polyexponential'];cur=String(cur||'karras');if(!vals.includes(cur))vals.unshift(cur);return vals.map(v=>`<option value="${escapeHtml(v)}" ${v===cur?'selected':''}>${escapeHtml(v)}</option>`).join('')}
+    function renderV35Inspector(root){const b=root.querySelector('#v35-inspector'),s=cspV35Session;if(!b)return;const ps=s.promptState||{},chars=ps.charPrompts||[],storedReferenceCount=getStoredReferenceCount(chars);if(s.inspector==='prompt'){b.innerHTML=`<div class="prompt-block"><div class="prompt-head"><b>장면 프롬프트</b><div class="grow"></div><button class="btn ghost tiny" data-edit="scene">편집</button></div>${s.__edit==='scene'?`<textarea class="ta editor" id="v35-prompt-edit">${escapeHtml(ps.finalPrompt||'')}</textarea>`:`${v35ChipsHtml(ps.finalPrompt,'scene',8)}`}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>캐릭터</b><span class="badge accent">${chars.length}</span></div>${chars.map((c,i)=>`<button class="rowitem" data-edit-char="${i}"><span class="main"><span class="name">${escapeHtml(c.name||`캐릭터 ${i+1}`)}</span>${s.__charEdit===i?'':`<span class="meta">${escapeHtml((c.prompt||'').split(',').slice(0,6).join(', '))}</span>`}</span><span>›</span></button>`).join('')}${Number.isInteger(s.__charEdit)&&chars[s.__charEdit]?`<div class="section"><div class="field"><label>${escapeHtml(chars[s.__charEdit].name||'캐릭터')} 프롬프트</label><textarea class="ta editor" id="v35-char-prompt">${escapeHtml(chars[s.__charEdit].prompt||'')}</textarea></div>${String(chars[s.__charEdit].uc||'').trim()?`<div class="field"><label>개별 제외 태그</label><textarea class="ta compact" id="v35-char-uc">${escapeHtml(chars[s.__charEdit].uc)}</textarea></div>`:`<details class="slotfold"><summary class="slotline">개별 제외 태그 · 없음<span class="grow"></span><span class="badge">＋ 추가</span></summary><textarea class="ta compact" id="v35-char-uc" placeholder="이 캐릭터에만 적용할 네거티브"></textarea></details>`}</div>`:''}${v35PromptGaugeHtml()}</div><div class="prompt-block"><div class="prompt-head"><b>네거티브</b><div class="grow"></div><span class="badge">${escapeHtml(getNaiUcPresetLabel(s.generation.ucPreset,v35Model()))}</span><button class="btn ghost tiny" data-edit="negative">편집</button></div>${s.__edit==='negative'?`<textarea class="ta editor" id="v35-neg-edit">${escapeHtml(ps.finalNegative||'')}</textarea>`:`${ps.finalNegative?v35ChipsHtml(ps.finalNegative,'negative',6):`<div class="prompt-preview">직접 입력한 제외 태그 없음 · 프리셋만 적용</div>`}`}${v35PromptGaugeHtml()}</div>${isNaiV5Model(v35Model())?`${(()=>{const cap=s.plan.render?.caption||s.plan.composition?.caption||'';return cap?`<div class="prompt-block"><div class="prompt-head"><b>V5 캡션</b></div><div class="prompt-preview">${escapeHtml(cap)}</div></div>`:`<div class="prompt-block"><div class="slotline is-static">V5 캡션 · 없음</div></div>`})()}`:''}`}else{const m=v35Model(),fam=getNaiModelCapability(m).family;b.innerHTML=`<div id="v35-generate-summary">${v35GenerateInspectorSummaryHtml()}</div><div class="gfoot" id="v35-quota-refresh-status" role="status">${escapeHtml(s.quotaRefreshStatus||'')}</div><details class="generation-settings" ${s.generationSettingsOpen!==false?'open':''}><summary class="section-title">⚙ 생성 설정</summary><div class="section"><div class="field"><label for="v35-g-model">모델</label><select class="select" id="v35-g-model">${buildNaiModelOptionsHtml(m)}</select>${!supportsNaiPreciseReference(m)&&storedReferenceCount?`<span class="help">레퍼런스 ${storedReferenceCount}개 저장됨 · V5 미지원</span>`:''}</div><div class="grid2"><div class="field"><label>너비</label><input class="input" id="v35-g-width" type="number" value="${Number(s.generation.width)||832}"></div><div class="field"><label>높이</label><input class="input" id="v35-g-height" type="number" value="${Number(s.generation.height)||1216}"></div></div>${fam==='v5'?`<div class="field"><label>품질</label><select class="select" id="v35-g-quality"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>표준</option></select></div>`:`<button class="btn" id="v35-g-quality-toggle">품질 태그 추가 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<div class="field"><label>제외 태그 프리셋</label><select class="select" id="v35-g-uc">${buildNaiUcPresetOptionsHtml(s.generation.ucPreset,m)}</select></div><div class="field"><label>시드</label><input class="input mono" id="v35-g-seed" value="${escapeHtml(s.generation.seed||'')}" placeholder="랜덤"></div></div><div class="section"><button class="btn ghost" id="v35-advanced" style="justify-content:flex-start">고급 설정 <span class="grow"></span><span class="help">${Number(s.generation.steps)||28}단계 · ${escapeHtml(V35_SAMPLER_LABELS[s.generation.sampler] || s.generation.sampler || '')}</span> ${s.advanced?'⌄':'›'}</button>${s.advanced?`<div class="grid2"><div class="field"><label>생성 단계 수</label><input class="input" id="v35-g-steps" type="number" value="${Number(s.generation.steps)||28}"></div><div class="field"><label>프롬프트 반영 강도</label><input class="input" id="v35-g-scale" type="number" step="0.1" value="${Number(s.generation.scale)||5}"></div></div><div class="field"><label>이미지 생성 방식</label><select class="select" id="v35-g-sampler">${v35SamplerOptions(s.generation.sampler)}</select></div><div class="field"><label>노이즈 조절 방식</label><select class="select" id="v35-g-noise">${v35NoiseOptions(s.generation.noiseSchedule)}</select></div><div class="field"><label>반영 강도 보정</label><input class="input" id="v35-g-rescale" type="number" step="0.02" value="${Number(s.generation.guidanceRescale)||0}"></div>`:''}</div></details>`}v35InjectPromptTools(b);bindV35Inspector(b)}
+    const V35_SAMPLER_LABELS = Object.freeze({
+        k_euler_ancestral: '오일러 앤세스트럴', k_euler: '오일러',
+        k_dpmpp_2s_ancestral: '디피엠++ 2S 앤세스트럴', k_dpmpp_2m: '디피엠++ 2M',
+        k_dpmpp_sde: '디피엠++ 확률 미분 방식', ddim_v3: '디딤 3'
+    });
+    const V35_NOISE_LABELS = Object.freeze({
+        karras: '카라스 방식', native: '모델 기본 방식', exponential: '지수 방식', polyexponential: '다항 지수 방식'
+    });
+    function v35SamplingOptions(labels, current) {
+        const values = Object.keys(labels);
+        const selected = String(current || values[0]);
+        if (!values.includes(selected)) values.unshift(selected);
+        return values.map(value => {
+            const label = Object.hasOwn(labels, value) ? labels[value] : value;
+            return `<option value="${escapeHtml(value)}" ${value === selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        }).join('');
+    }
+    function v35SamplerOptions(current) { return v35SamplingOptions(V35_SAMPLER_LABELS, current); }
+    function v35NoiseOptions(current) { return v35SamplingOptions(V35_NOISE_LABELS, current); }
     // ── 갤러리 썸네일 캐시 (v5.3.0) ──────────────────────────────────────
     // 원본 data URL(장당 1~2MB)을 그리드 <img>에 그대로 넣으면 26장만으로도 DOM에 55MB의 문자열이 쌓이고
     // 힙이 2배로 뛰었다(실측 60→140MB, 123ms 롱태스크). 360px WebP 썸네일을 meta 저장소에 캐시하고,
@@ -11571,7 +11886,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
                 : Object.assign(document.createElement('canvas'), { width, height });
             canvas.getContext('2d').drawImage(bitmap, 0, 0, width, height);
             if (canvas.convertToBlob) return await canvas.convertToBlob({ type: 'image/webp', quality: 0.82 });
-            return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('thumbnail encode failed')), 'image/webp', 0.82));
+            return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('미리보기 이미지 변환 실패')), 'image/webp', 0.82));
         } finally {
             bitmap.close?.();
         }
@@ -11637,10 +11952,10 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         const messageKey = session.messageKey;
         const record = messageKey && normalizeSceneRecordHistory(getSceneRecords()[messageKey], messageKey);
         if (!record?.history?.[index]) {
-            v35Toast('삭제할 이미지 기록을 찾지 못했어.', 'error');
+            v35Toast('삭제할 이미지 기록을 찾지 못했습니다.', 'error');
             return;
         }
-        if (!confirm(`이 장면의 ${index + 1}번째 이미지를 삭제할까?`)) return;
+        if (!confirm(`이 장면의 ${index + 1}번째 이미지를 삭제할까요?`)) return;
 
         const wasShowing = session.currentHistoryIndex ?? clampHistoryIndex(record);
         const previousStatus = session.status;
@@ -11648,7 +11963,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         session.statusMessage = '이미지 삭제 중…';
         renderV35Studio();
 
-        let notice = '이미지 한 장을 삭제했어.';
+        let notice = '이미지 한 장을 삭제했습니다.';
         let tone = 'success';
         try {
             await deleteSceneHistoryImage(messageKey, index);
@@ -11782,13 +12097,13 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         }
     }
 
-    function v35PromptPresetBoxHtml() {
-        const presets = getV35PromptPresets(), ui = cspPromptPresetUi;
+    function v35PromptPresetBoxHtml(presets = getV35PromptPresets()) {
+        const ui = cspPromptPresetUi;
         if (ui.id && !presets.some(p => p.id === ui.id)) Object.assign(ui, { id: '', mode: '' });
         const selected = presets.find(p => p.id === ui.id) || null, draft = ui.draft || {};
         let panel = '';
         if (ui.mode === 'confirm' && selected) {
-            panel = `<div class="pp-panel"><div class="help">지금 고정 포지티브${selected.negative ? '/네거티브' : ''}를 <b>${escapeHtml(selected.name)}</b> 프리셋으로 바꿀까?${selected.negative ? '' : ' 네거티브는 그대로야.'}</div><div class="pp-actions"><button type="button" class="btn tiny pp-main" data-pp="replace">교체</button><button type="button" class="btn tiny" data-pp="append">뒤에 추가</button><span class="grow"></span><button type="button" class="btn ghost tiny" data-pp="cancel">취소</button></div></div>`;
+            panel = `<div class="pp-panel"><div class="help">지금 고정 포지티브${selected.negative ? '/네거티브' : ''}를 <b>${escapeHtml(selected.name)}</b> 프리셋을 적용할까요?${selected.negative ? '' : ' 네거티브는 그대로입니다.'}</div><div class="pp-actions"><button type="button" class="btn tiny pp-main" data-pp="replace">교체</button><button type="button" class="btn tiny" data-pp="append">뒤에 추가</button><span class="grow"></span><button type="button" class="btn ghost tiny" data-pp="cancel">취소</button></div></div>`;
         } else if (ui.mode === 'new' || (ui.mode === 'edit' && selected)) {
             const isNew = ui.mode === 'new';
             panel = `<div class="pp-panel"><div class="field"><label for="v35-pp-name">프리셋 이름</label><input class="input" id="v35-pp-name" maxlength="80" value="${escapeHtml(draft.name || '')}" placeholder="예: 수채화 화풍 · 작가 A"></div>
@@ -11802,13 +12117,13 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     }
 
     // h: 설정 > 생성 페이지. 고정 프롬프트 칸(#a-pos/#a-neg)의 change 이벤트가 기존 저장 경로를 그대로 탄다.
-    function bindV35PromptPresetBox(h) {
+    function bindV35PromptPresetBox(h, initialPresets) {
         const box = h.querySelector('#d-pp'), pos = h.querySelector('#a-pos'), neg = h.querySelector('#a-neg');
         if (!box || !pos || !neg) return;
         const ui = cspPromptPresetUi;
         ui.mode = '';
         ui.undo = null;
-        const paint = () => { box.innerHTML = v35PromptPresetBoxHtml(); bind(); };
+        const paint = presets => { box.innerHTML = v35PromptPresetBoxHtml(presets); bind(); };
         const commitFields = (positive, negative) => {
             pos.value = positive;
             neg.value = negative;
@@ -11830,9 +12145,9 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             negative: String(box.querySelector('#v35-pp-negative')?.value || '').trim()
         });
         const validate = (list, draft, exceptId = '') => {
-            if (!draft.name) return '프리셋 이름을 입력해줘.';
-            if (!draft.prompt && !draft.negative) return '저장할 프롬프트가 비어 있어.';
-            if (findV35PresetNameConflict(list, draft.name, exceptId)) return `"${draft.name}" 이름의 프리셋이 이미 있어.`;
+            if (!draft.name) return '프리셋 이름을 입력해 주세요.';
+            if (!draft.prompt && !draft.negative) return '저장할 프롬프트가 비어 있습니다.';
+            if (findV35PresetNameConflict(list, draft.name, exceptId)) return `"${draft.name}" 이름의 프리셋이 이미 있습니다.`;
             return '';
         };
         const apply = (preset, mode) => {
@@ -11848,7 +12163,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             const posChanges = key(pos.value) !== key(preset.prompt);
             const negChanges = !!preset.negative && key(neg.value) !== key(preset.negative);
             if (!posChanges && !negChanges) {
-                v35Toast('이미 이 프리셋 내용과 같아.', 'info');
+                v35Toast('이미 이 프리셋 내용과 같습니다.', 'info');
                 return paint();
             }
             // 덮어써질 내용이 없으면 바로 적용하고, 있으면 먼저 물어본다.
@@ -11872,7 +12187,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                     ui.undo = null;
                     commitFields(undo.positive, undo.negative);
                     paint();
-                    return v35Toast(`프리셋 적용 전으로 되돌렸어: ${undo.name}`, 'success');
+                    return v35Toast(`프리셋 적용 전 상태로 복원했습니다: ${undo.name}`, 'success');
                 }
                 if (action === 'cancel') { Object.assign(ui, { mode: '', draft: null }); return paint(); }
                 if (action === 'apply' && selected) return requestApply(selected);
@@ -11911,7 +12226,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                     return box.querySelector('#v35-pp-name')?.select();
                 }
                 if (action === 'delete' && selected) {
-                    if (!confirm(`"${selected.name}" 프리셋을 삭제할까요? 지금 고정 프롬프트는 그대로 남아.`)) return;
+                    if (!confirm(`"${selected.name}" 프리셋을 삭제할까요? 현재 고정 프롬프트는 유지됩니다.`)) return;
                     if (!persist(list.filter(p => p.id !== selected.id), `프리셋 삭제: ${selected.name}`)) return;
                     Object.assign(ui, { id: '', mode: '', draft: null });
                     return paint();
@@ -11924,20 +12239,22 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             ui.undo = null;
             box.querySelector('[data-pp="undo"]')?.remove();
         }));
-        paint();
+        paint(initialPresets);
     }
 
     function v35PromptRequest(){const s=cspV35Session,ps=s.promptState,chars=(ps.charPrompts||[]).map(c=>({...c,prompt:dedupePromptString(c.prompt||''),uc:dedupePromptString(c.uc||'')})),charPrompt=dedupePromptString(buildCommaPrompt(chars.map(c=>stripSubjectCountTags(c.prompt||'')))),charUc=dedupePromptString(buildCommaPrompt(chars.map(c=>c.uc||'')));let basePrompt=dedupePromptString(ps.basePrompt||''),baseNegative=dedupePromptString(ps.baseNegative||'');let finalPrompt=s.promptDirty?dedupePromptString(ps.finalPrompt||''):dedupePromptString(buildCommaPrompt([basePrompt,charPrompt]));let finalNegative=s.negativeDirty?dedupePromptString(ps.finalNegative||''):dedupePromptString(buildCommaPrompt([baseNegative,charUc]));if(s.promptDirty)basePrompt=removePromptTokens(finalPrompt,charPrompt)||finalPrompt;if(s.negativeDirty)baseNegative=removePromptTokens(finalNegative,charUc)||finalNegative;return{basePrompt,baseNegative,finalPrompt,finalNegative,charPrompts:chars}}
     function v35Decode(src){return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(src);img.onerror=()=>reject(new Error('생성 이미지를 디코딩하지 못했어요.'));img.src=src;if(img.decode)img.decode().then(()=>resolve(src)).catch(()=>{})})}
+    const CSP_BATCH_IMAGE_LIMIT = 3;
+
     async function runV35BatchGeneration() {
         const s = cspV35Session;
         if (!s?.markdown || !['idle', 'ready'].includes(s.status) || !isCurrentCspWorkTarget(s.workTarget)) return;
         const { roomId, messageKey } = s.workTarget;
         const record = normalizeSceneRecordHistory(getSceneRecords(roomId)[messageKey], messageKey);
-        const remaining = CSP_MAX_IMAGE_HISTORY - (record?.history?.length || 0);
+        const remaining = Math.max(0, CSP_BATCH_IMAGE_LIMIT - (record?.history?.length || 0));
         const paragraphs = getParagraphs(s.markdown);
         if (!remaining || !paragraphs.length) {
-            v35Toast(remaining ? '분석할 문단이 없어요.' : '이 답변은 이미 삽화가 세 장 있어요.', 'info');
+            v35Toast(remaining ? '분석할 문단이 없어요.' : '여러 장 생성은 답변당 삽화 3장까지 적용됩니다.', 'info');
             return;
         }
         const limit = Math.min(remaining, paragraphs.length);
@@ -11963,7 +12280,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             const global = getGlobalSettings();
             const room = getRoomSettings();
             const settings = { ...s.generation, model: v35Model(), seed: '' };
-            const occupied = record ? await getInlineScenePlacements(record) : [];
+            const occupied = record ? await getInlineScenePlacements(record, sceneBlockKeys(getInsertableContentBlocks(s.markdown))) : [];
             const maxParagraphIndex = Math.max(0, getInsertableContentBlocks(s.markdown).length - 1);
             const occupiedIndexes = new Set(occupied.map(index => Math.max(0, Math.min(Math.trunc(Number(index) || 0), maxParagraphIndex))));
             const candidates = new Set(paragraphs.map(item => item.index).filter(index => !occupiedIndexes.has(index)));
@@ -11998,8 +12315,8 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             for (const plan of plans) {
                 assertTarget();
                 const current = getSceneRecords(roomId)[messageKey];
-                if (isSceneHistoryFull(current)) break;
-                if (current && (await getInlineScenePlacements(current)).some(index => Number(index) === plan.insertAfterParagraph)) continue;
+                if (getSceneHistoryCount(current) >= CSP_BATCH_IMAGE_LIMIT) break;
+                if (current && (await getInlineScenePlacements(current, sceneBlockKeys(getInsertableContentBlocks(s.markdown)))).some(index => Number(index) === plan.insertAfterParagraph)) continue;
                 assertTarget();
                 s.status = 'generating';
                 s.statusMessage = `삽화 생성 중 · ${completed + 1} / ${plans.length}`;
@@ -12017,7 +12334,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 s.promptState = prompt;
                 s.promptDirty = s.negativeDirty = s.characterDirty = false;
             }
-            if (completed && cspV35Session === s) v35Toast(`삽화 ${completed}장을 답변의 각 장면에 넣었어.`, 'success');
+            if (completed && cspV35Session === s) v35Toast(`삽화 ${completed}장을 답변의 각 장면에 넣었습니다.`, 'success');
         } catch (err) {
             if (cspV35Session === s && !signal.aborted) s.error = `여러 장 생성 중단 · ${completed}장 저장됨 · ${err?.message || err}`;
         } finally {
@@ -12034,15 +12351,13 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const s=cspV35Session;
         if(!s||!['idle','ready'].includes(s.status))return;
         const workTarget=s.workTarget;
-        if(!isCurrentCspWorkTarget(workTarget)){v35Toast('대화방이나 답변이 바뀌었어요. 원래 메시지에서 다시 열어줘.','error',0);return;}
+        if(!isCurrentCspWorkTarget(workTarget)){v35Toast('대화방이나 답변이 바뀌었어요. 원래 메시지에서 다시 열어 주세요.','error',0);return;}
         const roomId=workTarget.roomId;
         const renderCurrent=()=>{if(cspV35Session===s&&roomId===getRoomId())renderV35Studio();};
-        const beforeRecord=s.messageKey?normalizeSceneRecordHistory(getSceneRecords(roomId)[s.messageKey],s.messageKey):null;
-        if(beforeRecord&&isSceneHistoryFull(beforeRecord)){v35Toast(`이 장면 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼어. 이미지의 휴지통 버튼으로 한 장 지운 뒤 생성해줘.`,'error',0);return}
         s.error='';s.status='prompting';s.statusMessage='프롬프트 구성 중…';renderCurrent();
         try{
             const req=v35PromptRequest();
-            if(!req.finalNegative&&!confirm('현재 Negative / UC가 비어 있어요. 그대로 생성할까요?')){s.status='idle';renderCurrent();return}
+            if(!req.finalNegative&&!confirm('현재 제외 태그가 비어 있어요. 그대로 생성할까요?')){s.status='idle';renderCurrent();return}
             s.status='generating';s.statusMessage='NovelAI 이미지 생성 중…';renderCurrent();
             const naiSettings={...s.generation,model:v35Model()};
             if(reroll)naiSettings.seed=cspFreshRerollSeed(naiSettings.seed);
@@ -12058,6 +12373,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                     roomId,
                     messageKey:s.messageKey,
                     record:existing,
+                    placementSource: reroll ? existing.history[s.currentHistoryIndex ?? clampHistoryIndex(existing)] : null,
                     imageUrl:src,
                     plan:{...s.plan},
                     promptState:{...req,referenceInfo:getAppliedReferenceSummary(req.charPrompts,naiSettings.model)},
@@ -12065,7 +12381,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                     mode:'nai'
                 });
             }else{
-                if(!s.markdown)throw new Error('원래 채팅 메시지를 찾지 못해 새 삽화를 삽입할 수 없어요. Gallery에서 현재 방의 기록을 다시 열어줘.');
+                if(!s.markdown)throw new Error('원래 채팅 메시지를 찾지 못해 새 삽화를 삽입할 수 없어요. Gallery에서 현재 방의 기록을 다시 열어 주세요.');
                 await insertFinalSceneImage({workTarget,markdown:s.markdown,imageUrl:src,plan:{...s.plan},mode:'nai',...req,referenceInfo:getAppliedReferenceSummary(req.charPrompts,naiSettings.model),naiSettings});
                 s.messageKey=s.messageKey||getMessageKey(s.markdown);
             }
@@ -12079,7 +12395,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         }catch(err){
             console.error('[CSP] generation failed',err);
             s.status='idle';s.statusMessage='';s.error='생성 실패 · '+(err?.message||err);renderCurrent();
-            v35Toast('NAI 생성 실패: '+(err?.message||err),'error',0);
+            v35Toast('노벨AI 생성 실패: '+(err?.message||err),'error',0);
         }
     }
     function showV35RefineRequestDialog({ focusIndex = 0, initialValue = '' } = {}) {
@@ -12097,9 +12413,9 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             overlay.innerHTML = `<div class="refine-dialog" role="dialog" aria-modal="true" aria-labelledby="v35-refine-title">
                 <div class="refine-head"><b id="v35-refine-title">↻ 요청 재분석</b><div class="grow"></div><button class="iconbtn" id="v35-refine-close">×</button></div>
                 <div class="refine-body">
-                    <div class="help">현재 장면 분석 결과를 기본안으로 유지하고, 아래 요청과 관련된 부분만 다시 분석해.</div>
-                    <div class="refine-context"><span class="badge accent">기준 문단 ${Number(focusIndex) + 1}</span><span class="help">현재 ScenePlan + 현재 턴 + 최근 대화 + 장면 설정을 함께 참고</span></div>
-                    <div class="field"><label>추가 요청</label><textarea class="ta default" id="v35-refine-text" maxlength="600" placeholder="예: 상반신 위주로 바꾸고, 정면 시선을 유지해줘. 배경은 현재 장소 그대로.">${escapeHtml(value)}</textarea><div class="help">요청하지 않은 인물·배경·시간·구도는 가능한 그대로 유지해.</div></div>
+                    <div class="help">현재 장면 분석 결과를 기본안으로 유지하고, 아래 요청과 관련된 부분만 다시 분석합니다.</div>
+                    <div class="refine-context"><span class="badge accent">기준 문단 ${Number(focusIndex) + 1}</span><span class="help">현재 장면 계획, 이번 답변, 최근 대화와 장면 설정을 함께 참고</span></div>
+                    <div class="field"><label>추가 요청</label><textarea class="ta default" id="v35-refine-text" maxlength="600" placeholder="예: 상반신 위주로 바꾸고, 정면 시선을 유지해 주세요. 배경은 현재 장소 그대로.">${escapeHtml(value)}</textarea><div class="help">요청하지 않은 인물·배경·시간·구도는 가능한 그대로 유지합니다.</div></div>
                 </div>
                 <div class="refine-actions"><span class="help" id="v35-refine-count">0 / 600</span><div class="grow"></div><button class="btn" id="v35-refine-cancel">취소</button><button class="btn primary connection-test" id="v35-refine-submit">요청 재분석</button></div>
             </div>`;
@@ -12149,13 +12465,13 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const s=cspV35Session;
         // 5.2.8: 생성 중에는 재분석을 시작하지 않는다(이미지와 저장되는 계획이 어긋남).
         if(!s||!['idle','ready'].includes(s.status))return;
-        if(!s.markdown||!s.targetBubble){v35Toast('원래 메시지가 현재 화면에 없어서 요청 재분석할 수 없어.','error',0);return}
+        if(!s.markdown||!s.targetBubble){v35Toast('원래 메시지가 현재 화면에 없어서 요청 재분석할 수 없습니다.','error',0);return}
 
         const idx=Math.max(0,Number(s.plan.insertAfterParagraph||0));
         const requestText=await showV35RefineRequestDialog({focusIndex:idx});
         if(!requestText||cspV35Session!==s||!['idle','ready'].includes(s.status))return;
 
-        if((s.promptDirty||s.negativeDirty||s.characterDirty)&&!confirm('직접 고친 프롬프트가 있어. 요청 재분석을 하면 수동 수정분이 새 분석 결과로 교체돼. 계속할까?'))return;
+        if((s.promptDirty||s.negativeDirty||s.characterDirty)&&!confirm('직접 고친 프롬프트가 있습니다. 요청 재분석을 하면 수동 수정분이 새 분석 결과로 교체됩니다. 계속할까요?'))return;
 
         s.status='analyzing';
         s.statusMessage='요청을 반영해 장면 다시 분석 중…';
@@ -12194,7 +12510,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         }
     }
 
-    function openV35Gallery(){const{root,app}=mountV35('gallery');root.dataset.view='gallery';const ui=getV35UiState().gallery;app.innerHTML=`<div class="v35-top">${cspV35Session?'<button class="btn ghost" id="v35-g-back">← Studio</button>':''}<div class="v35-brand">🖼 Gallery</div><div class="grow"></div><button class="btn ghost" id="v35-g-settings">⚙ 설정</button><button class="iconbtn" id="v35-g-close">×</button></div><div class="gallery-body"><div class="gallery-toolbar"><input class="input" id="v35-g-search" style="width:280px" placeholder="장면 제목 / 캐릭터 / message id 검색" value="${escapeHtml(ui.query||'')}"><select class="select" id="v35-g-sort" style="width:130px"><option value="newest" ${ui.sort==='newest'?'selected':''}>최신순</option><option value="oldest" ${ui.sort==='oldest'?'selected':''}>오래된순</option></select><div class="grow"></div><span class="help" id="v35-g-count"></span></div><div class="gallery-grid" id="v35-g-grid"></div></div>`;root.querySelector('#v35-g-close')?.addEventListener('click',()=>{closeV35();cspV35Session=null});root.querySelector('#v35-g-back')?.addEventListener('click',()=>renderV35Studio());root.querySelector('#v35-g-settings')?.addEventListener('click',()=>openV35Settings('storage'));{const searchInput=root.querySelector('#v35-g-search');let lastQuery=String(searchInput?.value??'');searchInput?.addEventListener('input',e=>{const v=String(e.target.value);if(v===lastQuery)return;lastQuery=v;patchV35Ui('gallery',{query:e.target.value});renderV35Gallery(root)})}root.querySelector('#v35-g-sort')?.addEventListener('change',e=>{patchV35Ui('gallery',{sort:e.target.value});renderV35Gallery(root)});renderV35Gallery(root)}
+    function openV35Gallery(){const{root,app}=mountV35('gallery');root.dataset.view='gallery';const ui=getV35UiState().gallery;app.innerHTML=`<div class="v35-top">${cspV35Session?'<button class="btn ghost" id="v35-g-back">← 스튜디오</button>':''}<div class="v35-brand">🖼 갤러리</div><div class="grow"></div><button class="btn ghost" id="v35-g-settings">⚙ 설정</button><button class="iconbtn" id="v35-g-close">×</button></div><div class="gallery-body"><div class="gallery-toolbar"><input class="input" id="v35-g-search" style="width:280px" placeholder="장면 제목 / 캐릭터 / 메시지 번호 검색" value="${escapeHtml(ui.query||'')}"><select class="select" id="v35-g-sort" style="width:130px"><option value="newest" ${ui.sort==='newest'?'selected':''}>최신순</option><option value="oldest" ${ui.sort==='oldest'?'selected':''}>오래된순</option></select><div class="grow"></div><span class="help" id="v35-g-count"></span></div><div class="gallery-grid" id="v35-g-grid"></div></div>`;root.querySelector('#v35-g-close')?.addEventListener('click',()=>{closeV35();cspV35Session=null});root.querySelector('#v35-g-back')?.addEventListener('click',()=>renderV35Studio());root.querySelector('#v35-g-settings')?.addEventListener('click',()=>openV35Settings('storage'));{const searchInput=root.querySelector('#v35-g-search');let lastQuery=String(searchInput?.value??'');searchInput?.addEventListener('input',e=>{const v=String(e.target.value);if(v===lastQuery)return;lastQuery=v;patchV35Ui('gallery',{query:e.target.value});renderV35Gallery(root)})}root.querySelector('#v35-g-sort')?.addEventListener('change',e=>{patchV35Ui('gallery',{sort:e.target.value});renderV35Gallery(root)});renderV35Gallery(root)}
     async function renderV35Gallery(root){
         const grid=root.querySelector('#v35-g-grid'),count=root.querySelector('#v35-g-count'),ui=getV35UiState().gallery,q=String(ui.query||'').trim().toLowerCase();
         let items=v35GalleryItems();
@@ -12203,7 +12519,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         count.textContent=`${items.length}장`;
         root.__v35ThumbObserver?.disconnect();
         root.__v35ThumbObserver=null;
-        if(!items.length){grid.innerHTML='<div class="help">조건에 맞는 이미지가 없어.</div>';return}
+        if(!items.length){grid.innerHTML='<div class="help">조건에 맞는 이미지가 없습니다.</div>';return}
         const imageIdOf=x=>String(x?.record?.history?.[x.index]?.imageId||'');
         grid.innerHTML=items.map((x,i)=>`<article><button class="gimg" data-g-view="${i}" style="aspect-ratio:${Number(x.record?.naiSettings?.width||832)}/${Number(x.record?.naiSettings?.height||1216)}"><span class="help">불러오는 중…</span></button><div class="gtitle">${escapeHtml(x.title)}</div><div class="gmeta"><span>${escapeHtml(formatGalleryDate(x.createdAt)||'')}</span><span class="grow"></span><button class="iconbtn" style="width:24px;height:24px" data-g-menu="${i}">⋯</button></div></article>`).join('');
         root.__v35Items=items;
@@ -12281,7 +12597,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                     const key=CSS.escape(item.messageKey);
                     const trigger=document.querySelector(`.csp-message-generate-btn[data-message-key="${key}"],.csp-message-speed-btn[data-message-key="${key}"]`);
                     const el=trigger?getMessageGroupContainer(trigger):null;
-                    if(!el)throw new Error('원래 메시지를 현재 화면에서 찾지 못했어.');
+                    if(!el)throw new Error('원래 메시지를 현재 화면에서 찾지 못했습니다.');
                     el.scrollIntoView({behavior:'smooth',block:'center'});
                     el.animate?.([{background:'rgba(167,139,250,.18)'},{background:'transparent'}],{duration:1200});
                     return;
@@ -12304,7 +12620,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             document.addEventListener('mousedown',onOutside,true);
         },0);
     }
-    async function openV35StudioFromRecord(messageKey,index=0){if(await cspComicOpenRecord(messageKey,index))return;const rec=normalizeSceneRecordHistory(getSceneRecords()[messageKey],messageKey);if(!rec)return;/* 5.2.8: 고른 기록 칸의 프롬프트를 읽는다(현재 선택 칸이 아니라). */const sel=cspComicClone(rec);sel.currentIndex=index;syncCurrentImageFieldsFromHistory(sel);const resolved=await resolveGeneratedPromptSnapshot(sel,getRoomSettings()),src=await getRecordImageSrc(rec,index),markdown=document.querySelector(`.csp-message-generate-btn[data-message-key="${CSS.escape(messageKey)}"]`)?.closest('[data-message-group-id]')?.querySelector('.wrtn-markdown')||null,bubble=markdown?(getMessageGroupContainer(markdown)||markdown):null;cspV35Session=createV35StudioSession({targetBubble:bubble,markdown,plan:resolved.plan||rec.plan,restored:{...resolved,messageKey,imageSrc:src,naiSettings:{...(resolved.naiSettings||rec.naiSettings||{}),model:rec?.naiSettings?.model||getGlobalSettings().naiModel}}});cspV35Session.messageKey=messageKey;cspV35Session.currentHistoryIndex=index;renderV35Studio();refreshV35Quota();v35Toast('과거 이미지 설정을 스튜디오에 불러왔어.','success')}
+    async function openV35StudioFromRecord(messageKey,index=0){if(await cspComicOpenRecord(messageKey,index))return;const rec=normalizeSceneRecordHistory(getSceneRecords()[messageKey],messageKey);if(!rec)return;/* 5.2.8: 고른 기록 칸의 프롬프트를 읽는다(현재 선택 칸이 아니라). */const sel=cspComicClone(rec);sel.currentIndex=index;syncCurrentImageFieldsFromHistory(sel);const resolved=await resolveGeneratedPromptSnapshot(sel,getRoomSettings()),src=await getRecordImageSrc(rec,index),markdown=document.querySelector(`.csp-message-generate-btn[data-message-key="${CSS.escape(messageKey)}"]`)?.closest('[data-message-group-id]')?.querySelector('.wrtn-markdown')||null,bubble=markdown?(getMessageGroupContainer(markdown)||markdown):null;cspV35Session=createV35StudioSession({targetBubble:bubble,markdown,plan:resolved.plan||rec.plan,restored:{...resolved,messageKey,imageSrc:src,naiSettings:{...(resolved.naiSettings||rec.naiSettings||{}),model:rec?.naiSettings?.model||getGlobalSettings().naiModel}}});cspV35Session.messageKey=messageKey;cspV35Session.currentHistoryIndex=index;renderV35Studio();refreshV35Quota();v35Toast('과거 이미지 설정을 스튜디오에 불러왔습니다.','success')}
     function v35다운로드(src, title = 'scene-image') {
         if (!src) return;
         const objectUrl = src.startsWith('data:') ? URL.createObjectURL(dataUrlToBlob(src)) : '';
@@ -12325,12 +12641,12 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         if(standalone)cspV35Root.classList.add('viewer-standalone');
         cspV35Root.querySelector('.viewer')?.remove();
         const state={scale:1,x:0,y:0,drag:false,sx:0,sy:0,standalone};cspV35Viewer=state;
-        const v=document.createElement('div');v.className='viewer';v.innerHTML=`<div class="viewer-panel"><div class="v35-top"><div class="v35-brand">${escapeHtml(title)}</div><button class="iconbtn viewer-zoom" type="button" data-zoom="-0.25" aria-label="축소">−</button><span class="badge" id="v35-v-scale">100%</span><button class="iconbtn viewer-zoom" type="button" data-zoom="0.25" aria-label="확대">+</button><div class="grow"></div><button class="btn ghost" id="v35-v-download">다운로드</button>${item?'<button class="btn" id="v35-v-studio">🎨 스튜디오에서 열기</button>':''}<button class="iconbtn" id="v35-v-close">×</button></div><div class="viewer-main"><img class="viewer-img" id="v35-v-img" src="${escapeHtml(src)}"></div><div class="viewer-footer"><span class="help">${escapeHtml(item?.model||'')}</span>${item?.seed?`<span class="help mono" id="v35-v-seed" title="클릭해서 복사">seed ${escapeHtml(String(item.seed))}</span>`:''}<div class="grow"></div><span class="help">휠 확대 · 드래그 이동 · ESC 닫기</span></div></div>`;cspV35Root.appendChild(v);
+        const v=document.createElement('div');v.className='viewer';v.innerHTML=`<div class="viewer-panel"><div class="v35-top"><div class="v35-brand">${escapeHtml(title)}</div><button class="iconbtn viewer-zoom" type="button" data-zoom="-0.25" aria-label="축소">−</button><span class="badge" id="v35-v-scale">100%</span><button class="iconbtn viewer-zoom" type="button" data-zoom="0.25" aria-label="확대">+</button><div class="grow"></div><button class="btn ghost" id="v35-v-download">다운로드</button>${item?'<button class="btn" id="v35-v-studio">🎨 스튜디오에서 열기</button>':''}<button class="iconbtn" id="v35-v-close">×</button></div><div class="viewer-main"><img class="viewer-img" id="v35-v-img" src="${escapeHtml(src)}"></div><div class="viewer-footer"><span class="help">${escapeHtml(item?.model||'')}</span>${item?.seed?`<span class="help mono" id="v35-v-seed" title="클릭해서 복사">시드 ${escapeHtml(String(item.seed))}</span>`:''}<div class="grow"></div><span class="help">휠로 확대 · 끌어서 이동 · Esc 키로 닫기</span></div></div>`;cspV35Root.appendChild(v);
         const closeViewer=()=>{if(standalone){closeV35()}else{v.remove();cspV35Root?.classList.remove('viewer-active','viewer-standalone');cspV35Viewer=null}};
         const img=v.querySelector('#v35-v-img'),apply=()=>{img.style.transform=`translate(${state.x}px,${state.y}px) scale(${state.scale})`;v.querySelector('#v35-v-scale').textContent=`${Math.round(state.scale*100)}%`};
         v.querySelector('#v35-v-close').onclick=closeViewer;v.querySelector('#v35-v-download').onclick=()=>v35다운로드(src,title);v.querySelector('#v35-v-studio')?.addEventListener('click',()=>openV35StudioFromRecord(item.messageKey,item.index));
         v.addEventListener('mousedown',e=>{if(!e.target.closest('.viewer-panel'))closeViewer()});
-        v.querySelector('#v35-v-seed')?.addEventListener('click',ev=>{const el=ev.currentTarget;navigator.clipboard?.writeText(String(item.seed));el.textContent='복사됨';setTimeout(()=>{if(el.isConnected)el.textContent=`seed ${item.seed}`},1400)});
+        v.querySelector('#v35-v-seed')?.addEventListener('click',ev=>{const el=ev.currentTarget;navigator.clipboard?.writeText(String(item.seed));el.textContent='복사됨';setTimeout(()=>{if(el.isConnected)el.textContent=`시드 ${item.seed}`},1400)});
         const main=v.querySelector('.viewer-main');
         img.draggable=false;
         img.addEventListener('dragstart',e=>e.preventDefault());
@@ -12347,7 +12663,49 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const endDrag=e=>{if(!state.drag)return;state.drag=false;main.classList.remove('is-dragging');try{if(e?.pointerId!=null&&main.hasPointerCapture?.(e.pointerId))main.releasePointerCapture(e.pointerId)}catch(_){}};
         main.addEventListener('pointerup',endDrag);main.addEventListener('pointercancel',endDrag);main.addEventListener('lostpointercapture',()=>{state.drag=false;main.classList.remove('is-dragging')})
     }
-    function openV35Settings(page=''){if(page)patchV35Ui('settings',{page});const cur=getV35UiState().settings.page||'connection',{root,app}=mountV35('settings');root.dataset.view='settings';const pages=[['connection','🔌 연결'],['characters','🎭 캐릭터'],['world','🌍 세계관 & 설정'],['generation','🎨 생성'],['storage','💾 저장'],['advanced','🛠 고급']];app.innerHTML=`<div class="v35-top"><div class="v35-brand">⚙ Scene Painter</div><span class="badge" id="v35-settings-version">v${CSP_VERSION}</span><div class="grow"></div><span class="help" id="v35-save-state">저장됨</span><button class="iconbtn" id="v35-s-close">×</button></div><div class="settings-body"><nav class="settings-nav">${pages.map(([id,l])=>`<button class="navbtn ${cur===id?'active':''}" data-spage="${id}">${l}</button>`).join('')}<div class="grow"></div></nav><main class="settings-content"><div class="settings-page" id="v35-settings-page"></div></main></div>`;root.querySelector('#v35-s-close').onclick=()=>cspV35Session?renderV35Studio():closeV35();root.querySelectorAll('[data-spage]').forEach(b=>b.addEventListener('click',()=>{patchV35Ui('settings',{page:b.dataset.spage});openV35Settings()}));renderV35SettingsPage(root,cur)}
+    function openV35Settings(page = '') {
+        if (page) patchV35Ui('settings', { page });
+        const currentPage = page || getV35UiState().settings.page || 'connection';
+        let root = cspV35Root;
+        if (root?.dataset.view !== 'settings') {
+            const mounted = mountV35('settings');
+            root = mounted.root;
+            root.dataset.view = 'settings';
+            const pages = [
+                ['connection', '🔌 연결'], ['characters', '🎭 캐릭터'], ['world', '🌍 세계관 & 설정'],
+                ['generation', '🎨 생성'], ['storage', '💾 저장'], ['advanced', '🛠 고급']
+            ];
+            mounted.app.innerHTML = `<div class="v35-top"><div class="v35-brand">⚙ 장면 삽화</div><span class="badge" id="v35-settings-version">v${CSP_VERSION}</span><div class="grow"></div><span class="help" id="v35-save-state">저장됨</span><button class="iconbtn" id="v35-s-close">×</button></div><div class="settings-body"><nav class="settings-nav">${pages.map(([id,l])=>`<button type="button" class="navbtn" data-spage="${id}">${l}</button>`).join('')}<div class="grow"></div></nav><main class="settings-content"><div class="settings-page" id="v35-settings-page"></div></main></div>`;
+            root.querySelector('#v35-s-close').onclick = () => cspV35Session ? renderV35Studio() : closeV35();
+            root.querySelector('.settings-nav').addEventListener('click', event => {
+                const button = event.target.closest('[data-spage]');
+                if (button && button.dataset.spage !== root.dataset.settingsPage) openV35Settings(button.dataset.spage);
+            });
+        }
+
+        const nav = root.querySelector('.settings-nav');
+        for (const button of nav.querySelectorAll('[data-spage]')) {
+            const active = button.dataset.spage === currentPage;
+            button.classList.toggle('active', active);
+            if (active) button.setAttribute('aria-current', 'page');
+            else button.removeAttribute('aria-current');
+        }
+        const previous = root.querySelector('#v35-settings-page');
+        const next = previous.cloneNode(false);
+        next.removeAttribute('data-idx');
+        previous.replaceWith(next);
+        if (root.dataset.settingsPage !== currentPage) next.parentElement.scrollTop = 0;
+        root.dataset.settingsPage = currentPage;
+        renderV35SettingsPage(root, currentPage);
+
+        const active = nav.querySelector('[aria-current="page"]');
+        if (active && nav.scrollWidth > nav.clientWidth) {
+            const item = active.getBoundingClientRect();
+            const strip = nav.getBoundingClientRect();
+            if (item.right > strip.right) nav.scrollLeft += item.right - strip.right;
+            else if (item.left < strip.left) nav.scrollLeft -= strip.left - item.left;
+        }
+    }
     function v35Saved(text='저장됨 · 방금'){const e=cspV35Root?.querySelector('#v35-save-state');if(e){e.textContent=text;setTimeout(()=>{if(e.isConnected)e.textContent='저장됨'},2200)}}
     function v35SaveGlobal(patch){const n={...getGlobalSettings(),...(patch||{})};saveGlobalSettings(n);v35Saved();return n}
     function saveV35Vc(value){
@@ -12365,10 +12723,10 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const g=getGlobalSettings(),r=getRoomSettings(),vc=normalizeVisualContextSettings(r.visualContext||{});
         let tab=getV35UiState().settings.worldTab||'world';
         if(!['world','lore','state'].includes(tab))tab='world';
-        h.innerHTML=`<h2 class="page-title">🌍 세계관 & 설정</h2><div class="page-desc">세계관 기본 설정, 반복되는 시각 설정, 현재 장면 상태를 관리해.</div>
+        h.innerHTML=`<h2 class="page-title">🌍 세계관 & 설정</h2><div class="page-desc">세계관 기본 설정, 반복되는 시각 설정, 현재 장면 상태를 관리합니다.</div>
     <div class="qbox wpbox">
     <div class="qhead">세계관 & 설정 프리셋<span class="grow"></span><span class="badge">전역</span></div>
-    <div class="help">세계관 기본 설정과 시각 설정을 이름 붙여 보관해. 다른 방에서도 불러올 수 있어. 현재 상태는 저장하지 않아.</div>
+    <div class="help">세계관 기본 설정과 시각 설정을 이름 붙여 보관합니다. 다른 방에서도 불러올 수 있습니다. 현재 상태는 저장하지 않습니다.</div>
     <div class="wprow"><select class="select" id="wp-select">${buildWorldPresetOptions(g.worldPresets||[],h.dataset.wpSel||'')}</select><input class="input" id="wp-name" placeholder="새 이름으로 저장"></div>
     <div class="qbtns"><button class="btn tiny" id="wp-load">불러오기</button><button class="btn tiny" id="wp-save">현재 구성 저장</button><span class="grow"></span><button class="btn tiny ghost" id="wp-del">삭제</button></div>
     </div>
@@ -12378,9 +12736,9 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const refreshPresetSelect=list=>{const sel=h.querySelector('#wp-select');if(sel)sel.innerHTML=buildWorldPresetOptions(list||[],h.dataset.wpSel||'')};
         h.querySelector('#wp-save').onclick=()=>{
             const name=h.querySelector('#wp-name').value.trim();
-            if(!name){v35Toast('프리셋 이름을 입력해.','error');return}
+            if(!name){v35Toast('프리셋 이름을 입력하세요.','error');return}
             const data=cloneWorldPresetData(getRoomSettings().visualContext||{});
-            if(!hasWorldPresetContent(data)){v35Toast('저장할 세계관 · 시각 설정이 없어.','error');return}
+            if(!hasWorldPresetContent(data)){v35Toast('저장할 세계관 · 시각 설정이 없습니다.','error');return}
             const gg=getGlobalSettings(),list=[...(gg.worldPresets||[])],preset={name,...data,updatedAt:Date.now()};
             const at=list.findIndex(x=>String(x.name||'').trim()===name);
             if(at>=0)list[at]=preset;else list.push(preset);
@@ -12392,8 +12750,8 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         h.querySelector('#wp-load').onclick=()=>{
             const name=h.querySelector('#wp-select').value;
             const preset=getQuickSlotByName(getGlobalSettings().worldPresets||[],name);
-            if(!preset){v35Toast('불러올 프리셋이 없어.','error');return}
-            if(hasWorldPresetContent(cloneWorldPresetData(getRoomSettings().visualContext||{}))&&!confirm(`이 방의 세계관 기본 설정과 시각 설정을 "${name}" 프리셋으로 바꿀까요?`))return;
+            if(!preset){v35Toast('불러올 프리셋이 없습니다.','error');return}
+            if(hasWorldPresetContent(cloneWorldPresetData(getRoomSettings().visualContext||{}))&&!confirm(`이 방의 세계관 기본 설정과 시각 설정을 "${name}" 프리셋을 적용할까요?`))return;
             // 세계관 기본 설정과 시각 설정만 바꾸고, 현재 상태 등 나머지 visualContext는 그대로 둔다.
             const next=normalizeVisualContextSettings(getRoomSettings().visualContext||{}),data=cloneWorldPresetData(preset);
             next.worldProfile=data.worldProfile;next.visualLoreEntries=data.visualLoreEntries;
@@ -12416,7 +12774,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     }
     function renderV35WorldProfile(b,vc){
         const w=vc.worldProfile;
-        b.innerHTML=`<div class="section" style="padding-top:0"><div class="section-title">🌍 세계관 기본 설정 <span class="help">모두 선택사항</span></div><div class="help">작품 전체에 반복해서 적용될 시대·지역·문화·공간의 기본 시각 규칙이야. 현재 대화의 명시적 사실보다 우선하지 않아.</div>${[['summary','세계 / 시대'],['eraTech','시대 / 기술 수준'],['regionCulture','지역 / 문화권'],['architecture','건축 / 공간 성격'],['defaultDressCulture','복식 문화'],['visualRules','추가 시각 규칙']].map(([id,l])=>`<div class="field"><label>${l}</label><textarea class="ta default" data-wf="${id}">${escapeHtml(w[id]||'')}</textarea></div>`).join('')}</div>`;
+        b.innerHTML=`<div class="section" style="padding-top:0"><div class="section-title">🌍 세계관 기본 설정 <span class="help">모두 선택사항</span></div><div class="help">작품 전체에 반복해서 적용될 시대·지역·문화·공간의 기본 시각 규칙입니다. 현재 대화의 명시적 사실보다 우선하지 않습니다.</div>${[['summary','세계 / 시대'],['eraTech','시대 / 기술 수준'],['regionCulture','지역 / 문화권'],['architecture','건축 / 공간 성격'],['defaultDressCulture','복식 문화'],['visualRules','추가 시각 규칙']].map(([id,l])=>`<div class="field"><label>${l}</label><textarea class="ta default" data-wf="${id}">${escapeHtml(w[id]||'')}</textarea></div>`).join('')}</div>`;
         b.querySelectorAll('[data-wf]').forEach(x=>x.addEventListener('change',()=>{const next=normalizeVisualContextSettings(getRoomSettings().visualContext||{});b.querySelectorAll('[data-wf]').forEach(y=>next.worldProfile[y.dataset.wf]=y.value);saveV35Vc(next)}));
     }
     function v35VisualSettingTypeLabel(value=''){
@@ -12426,7 +12784,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     function renderV35Lore(b,vc){
         let idx=Number(b.dataset.lidx||0);idx=Math.max(0,Math.min(idx,Math.max(0,vc.visualLoreEntries.length-1)));
         const item=vc.visualLoreEntries[idx];
-        b.innerHTML=`<div class="help" style="margin-bottom:12px">특정 장소·소품·의상처럼 반복해서 등장하는 고정된 시각 정보를 저장해. 대화에서 관련 키워드가 잡힐 때만 보조로 참고해.</div><div class="master"><div class="list"><button class="btn" id="l-add" style="width:100%;margin-bottom:12px">＋ 시각 설정 추가</button>${vc.visualLoreEntries.map((x,i)=>`<button class="listbtn ${i===idx?'active':''}" data-lidx="${i}"><span><b>${escapeHtml(x.name||'이름 없음')}</b><span class="help" style="display:block">${escapeHtml(v35VisualSettingTypeLabel(x.type))} · 우선순위 ${x.priority}</span></span></button>`).join('')}</div><div id="l-detail">${item?`<div class="section" style="padding-top:0"><div class="grid2"><div class="field"><label>이름</label><input class="input" id="l-name" value="${escapeHtml(item.name)}"></div><div class="field"><label>종류</label><select class="select" id="l-type">${[['location','장소'],['region','지역'],['outfit','의상'],['prop','소품'],['environment','환경'],['vehicle','차량'],['building','건물']].map(([v,l])=>`<option value="${v}" ${item.type===v?'selected':''}>${l}</option>`).join('')}</select></div></div><div class="field"><label>우선순위</label><input class="input" id="l-prio" type="number" min="0" max="100" value="${item.priority}"><div class="help">여러 시각 설정이 동시에 맞을 때 어떤 설정을 먼저 참고할지 정해.</div></div><div class="field"><label>주요 키워드</label><input class="input" id="l-p" value="${escapeHtml(item.primaryKeys.join(', '))}"><div class="help">이 설정을 바로 불러올 대표 명칭이야. 쉼표로 구분해.</div></div><div class="field"><label>보조 키워드</label><input class="input" id="l-s" value="${escapeHtml(item.secondaryKeys.join(', '))}"><div class="help">관련 장면을 더 정확히 찾기 위한 보조 명칭이야.</div></div><div class="field"><label>시각 설명</label><textarea class="ta default" id="l-d">${escapeHtml(item.description)}</textarea><div class="help">그림에 반복해서 유지할 외형·재질·공간 특징만 적어.</div></div><button class="btn danger" id="l-del" style="width:max-content">시각 설정 삭제</button></div>`:'<div class="help">등록된 시각 설정이 없어.</div>'}</div></div>`;
+        b.innerHTML=`<div class="help" style="margin-bottom:12px">특정 장소·소품·의상처럼 반복해서 등장하는 고정된 시각 정보를 저장합니다. 대화에서 관련 키워드가 잡힐 때만 보조로 참고합니다.</div><div class="master"><div class="list"><button class="btn" id="l-add" style="width:100%;margin-bottom:12px">＋ 시각 설정 추가</button>${vc.visualLoreEntries.map((x,i)=>`<button class="listbtn ${i===idx?'active':''}" data-lidx="${i}"><span><b>${escapeHtml(x.name||'이름 없음')}</b><span class="help" style="display:block">${escapeHtml(v35VisualSettingTypeLabel(x.type))} · 우선순위 ${x.priority}</span></span></button>`).join('')}</div><div id="l-detail">${item?`<div class="section" style="padding-top:0"><div class="grid2"><div class="field"><label>이름</label><input class="input" id="l-name" value="${escapeHtml(item.name)}"></div><div class="field"><label>종류</label><select class="select" id="l-type">${[['location','장소'],['region','지역'],['outfit','의상'],['prop','소품'],['environment','환경'],['vehicle','차량'],['building','건물']].map(([v,l])=>`<option value="${v}" ${item.type===v?'selected':''}>${l}</option>`).join('')}</select></div></div><div class="field"><label>우선순위</label><input class="input" id="l-prio" type="number" min="0" max="100" value="${item.priority}"><div class="help">여러 설정이 동시에 일치할 때 먼저 참고할 순서를 정합니다.</div></div><div class="field"><label>주요 키워드</label><input class="input" id="l-p" value="${escapeHtml(item.primaryKeys.join(', '))}"><div class="help">이 설정을 불러올 주요 이름을 쉼표로 구분해 입력하세요.</div></div><div class="field"><label>보조 키워드</label><input class="input" id="l-s" value="${escapeHtml(item.secondaryKeys.join(', '))}"><div class="help">관련 장면을 찾는 데 도움이 되는 다른 이름을 입력하세요.</div></div><div class="field"><label>시각 설명</label><textarea class="ta default" id="l-d">${escapeHtml(item.description)}</textarea><div class="help">그림에 반복해서 유지할 외형·재질·공간 특징만 입력하세요.</div></div><button class="btn danger" id="l-del" style="width:max-content">시각 설정 삭제</button></div>`:'<div class="help">등록된 시각 설정이 없습니다.</div>'}</div></div>`;
         b.querySelectorAll('[data-lidx]').forEach(x=>x.onclick=()=>{b.dataset.lidx=x.dataset.lidx;renderV35Lore(b,normalizeVisualContextSettings(getRoomSettings().visualContext||{}))});
         b.querySelector('#l-add')?.addEventListener('click',()=>{const next=normalizeVisualContextSettings(getRoomSettings().visualContext||{});next.visualLoreEntries.push(normalizeVisualLoreEntry({id:makeVisualLoreId(),enabled:true,name:'새 시각 설정',type:'location',priority:50}));saveV35Vc(next);b.dataset.lidx=String(next.visualLoreEntries.length-1);renderV35Lore(b,next)});
         const save=()=>{const next=normalizeVisualContextSettings(getRoomSettings().visualContext||{}),x=next.visualLoreEntries[idx];if(!x)return;x.name=b.querySelector('#l-name').value.trim();x.type=b.querySelector('#l-type').value.trim()||'location';x.priority=Math.max(0,Math.min(100,Number(b.querySelector('#l-prio').value||50)));x.primaryKeys=normalizeVisualStringList(b.querySelector('#l-p').value,20,120);x.secondaryKeys=normalizeVisualStringList(b.querySelector('#l-s').value,20,120);x.description=b.querySelector('#l-d').value.trim();saveV35Vc(next)};
@@ -12436,7 +12794,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     function renderV35State(b,vc){
         const s=vc.currentState||createDefaultCurrentSceneState(),chars=s.characters||{},roomNow=getRoomSettings();
         const stateCharacterName=(id)=>{const hit=(roomNow.characters||[]).find((c,i)=>getCharacterSlotId(c,i)===id);return hit?getCharacterSlotName(hit):id};
-        b.innerHTML=`<div class="section" style="padding-top:0"><div class="section-title">🧭 현재 상태</div><div class="help">최근 장면에서 계속 이어지고 있는 장소·시간·복장·소품 같은 물리 상태만 자동으로 유지해. 현재 대화와 충돌하면 현재 대화가 우선이야.</div><div class="grid2"><div class="field"><label>장소</label><input class="input" id="st-loc" value="${escapeHtml(s.location)}"></div><div class="field"><label>지역</label><input class="input" id="st-reg" value="${escapeHtml(s.region)}"></div><div class="field"><label>시간대</label><input class="input" id="st-time" value="${escapeHtml(s.timeOfDay)}"></div><div class="field"><label>날씨</label><input class="input" id="st-weather" value="${escapeHtml(s.weather)}"></div></div><div class="field"><label>조명</label><input class="input" id="st-light" value="${escapeHtml((s.lighting||[]).join(' | '))}"></div><div class="field"><label>환경</label><textarea class="ta compact" id="st-env">${escapeHtml((s.environment||[]).join('\n'))}</textarea></div><div class="section-title">등장인물 상태</div>${Object.entries(chars).length?Object.entries(chars).map(([id,x])=>`<div class="rowitem"><span class="main"><span class="name">${escapeHtml(stateCharacterName(id))}</span><span class="meta">${escapeHtml(x.outfitDescription||'복장 정보 없음')}${x.heldProps?.length?' · 소품: '+escapeHtml(x.heldProps.join(', ')):''}</span></span></div>`).join(''):'<div class="help">저장된 등장인물 상태 없음</div>'}<div style="display:flex;gap:8px"><button class="btn" id="st-save">현재 상태 저장</button><button class="btn danger" id="st-clear">현재 상태 비우기</button></div></div>`;
+        b.innerHTML=`<div class="section" style="padding-top:0"><div class="section-title">🧭 현재 상태</div><div class="help">최근 장면에서 계속 이어지고 있는 장소·시간·복장·소품 같은 물리 상태만 자동으로 유지합니다. 내용이 충돌하면 현재 대화를 우선합니다.</div><div class="grid2"><div class="field"><label>장소</label><input class="input" id="st-loc" value="${escapeHtml(s.location)}"></div><div class="field"><label>지역</label><input class="input" id="st-reg" value="${escapeHtml(s.region)}"></div><div class="field"><label>시간대</label><input class="input" id="st-time" value="${escapeHtml(s.timeOfDay)}"></div><div class="field"><label>날씨</label><input class="input" id="st-weather" value="${escapeHtml(s.weather)}"></div></div><div class="field"><label>조명</label><input class="input" id="st-light" value="${escapeHtml((s.lighting||[]).join(' | '))}"></div><div class="field"><label>환경</label><textarea class="ta compact" id="st-env">${escapeHtml((s.environment||[]).join('\n'))}</textarea></div><div class="section-title">등장인물 상태</div>${Object.entries(chars).length?Object.entries(chars).map(([id,x])=>`<div class="rowitem"><span class="main"><span class="name">${escapeHtml(stateCharacterName(id))}</span><span class="meta">${escapeHtml(x.outfitDescription||'복장 정보 없음')}${x.heldProps?.length?' · 소품: '+escapeHtml(x.heldProps.join(', ')):''}</span></span></div>`).join(''):'<div class="help">저장된 등장인물 상태 없음</div>'}<div style="display:flex;gap:8px"><button class="btn" id="st-save">현재 상태 저장</button><button class="btn danger" id="st-clear">현재 상태 비우기</button></div></div>`;
         b.querySelector('#st-save').onclick=()=>{const next=normalizeVisualContextSettings(getRoomSettings().visualContext||{});next.currentState={...next.currentState,location:b.querySelector('#st-loc').value.trim(),region:b.querySelector('#st-reg').value.trim(),timeOfDay:b.querySelector('#st-time').value.trim(),weather:b.querySelector('#st-weather').value.trim(),lighting:normalizeVisualStringList(b.querySelector('#st-light').value,16,320),environment:normalizeVisualStringList(b.querySelector('#st-env').value,24,400)};saveV35Vc(next)};
         b.querySelector('#st-clear').onclick=()=>{if(!confirm('현재 상태를 비울까요?'))return;const next=normalizeVisualContextSettings(getRoomSettings().visualContext||{});next.currentState=createDefaultCurrentSceneState();saveV35Vc(next);renderV35State(b,next)};
     }
@@ -12524,8 +12882,8 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     }
 
     async function importCspSubtitleFont(file) {
-        if (!/\.(ttf|otf|woff2?)$/i.test(file?.name || '')) throw new Error('TTF · OTF · WOFF 폰트 파일을 골라줘.');
-        if (file.size > CSP_SUBTITLE_FONT_MAX_BYTES) throw new Error('폰트 파일이 너무 커요. 40MB 이하로 골라줘.');
+        if (!/\.(ttf|otf|woff2?)$/i.test(file?.name || '')) throw new Error('TTF · OTF · WOFF 폰트 파일을 골라 주세요.');
+        if (file.size > CSP_SUBTITLE_FONT_MAX_BYTES) throw new Error('폰트 파일이 너무 커요. 40MB 이하로 골라 주세요.');
         const font = await loadCspSubtitleUserFont(file, file.name.replace(/\.[^.]+$/, ''));
         cspSubtitleFontGen += 1;
         cspSubtitleFont = font;
@@ -12665,18 +13023,13 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         return 'a시네마 없음 · 기본 고딕으로 표시';
     }
 
-    function v35SubtitleHistoryFull(s) {
-        const rec = s?.messageKey ? getSceneRecords()[s.messageKey] : null;
-        return !!rec && isSceneHistoryFull(rec);
-    }
-
     function v35SubtitleDockHtml(s) {
-        const sub = getV35SubtitleState(s), font = cspSubtitleFont, full = v35SubtitleHistoryFull(s);
+        const sub = getV35SubtitleState(s), font = cspSubtitleFont;
         return `<div class="subdock">
-<div class="subdock-main"><textarea class="ta sub-input" id="v35-sub-text" rows="2" maxlength="${CSP_SUBTITLE_MAX_CHARS}" placeholder="대사를 입력해. 길면 영화 자막처럼 두 줄로 자동 정리돼." spellcheck="false">${escapeHtml(sub.text)}</textarea>
+<div class="subdock-main"><textarea class="ta sub-input" id="v35-sub-text" rows="2" maxlength="${CSP_SUBTITLE_MAX_CHARS}" placeholder="대사를 입력해 주세요. 길면 영화 자막처럼 두 줄로 자동 정리됩니다." spellcheck="false">${escapeHtml(sub.text)}</textarea>
 <div class="subdock-side"><div class="subseg" role="group" aria-label="자막 색">${['white', 'yellow'].map(c => `<button type="button" class="${sub.color === c ? 'on' : ''}" data-sub-color="${c}" aria-pressed="${sub.color === c}"><i style="background:${CSP_SUBTITLE_COLORS[c]}"></i>${c === 'white' ? '흰색' : '노란색'}</button>`).join('')}</div>
 <div class="subfont"><span class="help" id="v35-sub-font">${escapeHtml(v35SubtitleFontLabel(font))}</span><label class="btn ghost tiny" title="a시네마 등 TTF · OTF · WOFF 파일">폰트 불러오기<input type="file" id="v35-sub-font-file" accept=".ttf,.otf,.woff,.woff2" hidden></label><button type="button" class="btn ghost tiny" id="v35-sub-font-reset" ${font?.source === 'user' ? '' : 'hidden'}>기본으로</button></div></div></div>
-<div class="subdock-actions"><span class="help">${full ? `기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 차서 PNG 다운로드만 돼` : '영화 자막 프리셋 · 하단 중앙 · Ctrl+Enter 저장'}</span><span class="help" id="v35-sub-count">${Array.from(sub.text).length} / ${CSP_SUBTITLE_MAX_CHARS}</span><div class="grow"></div><button type="button" class="btn ghost" id="v35-sub-close">닫기</button><button type="button" class="btn" id="v35-sub-download">↓ PNG 다운로드</button><button type="button" class="btn primary" id="v35-sub-save" ${full ? 'disabled' : ''} title="원본은 남기고 자막 이미지를 이 장면 기록에 추가해">자막 이미지 저장</button></div></div>`;
+<div class="subdock-actions"><span class="help">영화 자막 프리셋 · 하단 중앙 · Ctrl+Enter 저장</span><span class="help" id="v35-sub-count">${Array.from(sub.text).length} / ${CSP_SUBTITLE_MAX_CHARS}</span><div class="grow"></div><button type="button" class="btn ghost" id="v35-sub-close">닫기</button><button type="button" class="btn" id="v35-sub-download">↓ PNG 다운로드</button><button type="button" class="btn primary" id="v35-sub-save" title="원본은 남기고 자막 이미지를 이 장면 기록에 추가합니다">자막 이미지 저장</button></div></div>`;
     }
 
     function toggleV35Subtitle(open) {
@@ -12726,7 +13079,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         textarea?.addEventListener('keydown', e => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                 e.preventDefault();
-                saveV35Subtitle(v35SubtitleHistoryFull(s) ? 'download' : 'history');
+                saveV35Subtitle('history');
             }
         });
         canvas.addEventListener('click', () => textarea?.focus());
@@ -12748,7 +13101,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 const { font, saved } = await importCspSubtitleFont(file);
                 paintV35SubtitleFont(root);
                 redraw();
-                v35Toast(saved ? `폰트 적용: ${font.label} · 다음에도 이 폰트를 써` : `폰트 적용: ${font.label} · 저장은 못 해서 이번에만 써`, saved ? 'success' : 'info');
+                v35Toast(saved ? `폰트 적용: ${font.label} · 다음에도 이 폰트를 사용합니다` : `폰트 적용: ${font.label} · 폰트를 저장할 수 없어 이번에만 사용합니다`, saved ? 'success' : 'info');
             } catch (err) {
                 v35Toast('폰트 불러오기 실패: ' + (err?.message || err), 'error', 0);
             }
@@ -12777,7 +13130,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const s = cspV35Session, sub = getV35SubtitleState(s);
         if (!sub || !s.currentImageSrc || !['idle', 'ready'].includes(s.status)) return;
         if (!String(sub.text || '').trim()) {
-            v35Toast('먼저 대사를 입력해줘.', 'error');
+            v35Toast('먼저 대사를 입력해 주세요.', 'error');
             cspV35Root?.querySelector('#v35-sub-text')?.focus();
             return;
         }
@@ -12786,7 +13139,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         if (kind === 'download') {
             try {
                 v35다운로드(await composeCspSubtitleImage(s.currentImageSrc, options), `${s.plan?.sceneTitle || 'scene-image'}_자막`);
-                v35Toast('자막 이미지를 다운로드했어.', 'success');
+                v35Toast('자막 이미지를 다운로드했습니다.', 'success');
             } catch (err) {
                 v35Toast('자막 이미지 만들기 실패: ' + (err?.message || err), 'error', 0);
             }
@@ -12799,10 +13152,9 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         s.error = '';
         renderV35Studio();
         try {
-            if (roomId !== getRoomId()) throw new Error('대화방이 바뀌었어요. 원래 방에서 다시 열어줘.');
+            if (roomId !== getRoomId()) throw new Error('대화방이 바뀌었어요. 원래 방에서 다시 열어 주세요.');
             const record = s.messageKey ? normalizeSceneRecordHistory(getSceneRecords(roomId)[s.messageKey], s.messageKey) : null;
-            if (!record?.history?.length) throw new Error('이 이미지의 저장 기록을 찾지 못했어요. PNG 다운로드로 저장해줘.');
-            if (isSceneHistoryFull(record)) throw new Error(`이 장면 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼어요. PNG 다운로드로 저장하거나, 텍스트 편집을 닫고 썸네일을 우클릭해 하나 지워줘.`);
+            if (!record?.history?.length) throw new Error('이 이미지의 저장 기록을 찾지 못했어요. PNG 다운로드로 저장해 주세요.');
             // 자막 이미지도 원본과 같은 프롬프트 기록을 이어받아 정보·리롤이 그대로 동작한다.
             const selected = cspComicClone(record);
             selected.currentIndex = s.currentHistoryIndex ?? clampHistoryIndex(record);
@@ -12815,6 +13167,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 messageKey: s.messageKey,
                 record: normalizeSceneRecordHistory(getSceneRecords(roomId)[s.messageKey], s.messageKey) || record,
                 imageUrl,
+                placementSource: getCurrentHistoryItem(selected),
                 plan: cspComicClone(source.plan || record.plan || {}),
                 promptState: source.promptState,
                 settings: source.naiSettings || record.naiSettings || null,
@@ -12828,7 +13181,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             s.status = 'ready';
             s.statusMessage = '';
             if (cspV35Session === s) renderV35Studio();
-            v35Toast('자막 이미지를 기록에 추가했어. 원본 이미지도 그대로 남아 있어.', 'success');
+            v35Toast('자막 이미지를 기록에 추가했습니다. 원본 이미지도 그대로 남아 있습니다.', 'success');
         } catch (err) {
             console.error('[Crack Scene Painter] subtitle save failed:', err);
             s.status = 'idle';
@@ -12846,7 +13199,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         return `<div class="tagfield" data-tagfield>
     <input type="hidden" id="${id}" value="${escapeHtml(value||'')}">
     <div class="tagchips"></div>
-    <input class="tagtyper" type="text" placeholder="${escapeHtml(placeholder||'태그 입력 후 Enter')}">
+    <input class="tagtyper" type="text" placeholder="${escapeHtml(placeholder||'태그 입력 후 엔터')}">
     </div>`;
     }
 
@@ -12912,20 +13265,20 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     </div></div>`;
     }
     function v35CollectRefs(container,baseRefs){return Array.from(container.querySelectorAll('[data-vref]')).map((box,i)=>normalizeReferenceSlot({...baseRefs[i],enabled:box.querySelector('[data-ref-enabled]').value==='1',type:box.querySelector('[data-ref-type]').value,assetId:box.querySelector('[data-ref-asset]').value||'',imageName:box.querySelector('[data-ref-name]').value||'',strength:box.querySelector('[data-ref-strength]').value,fidelity:box.querySelector('[data-ref-fidelity]').value}))}
-    function bindV35RefUi(container,slotNameGetter,onChange){const boxes=Array.from(container.querySelectorAll('[data-vref]'));boxes.forEach((box,i)=>{const asset=box.querySelector('[data-ref-asset]'),preview=box.querySelector('[data-ref-preview]');if(asset.value)readReferenceFileAsDataUrl(asset.value).then(data=>{if(data&&preview.isConnected)preview.innerHTML=`<img src="${escapeHtml(data)}" style="width:100%;height:100%;object-fit:contain">`}).catch(()=>{if(preview.isConnected)preview.textContent='불러오기 실패'});box.querySelector('[data-ref-file]')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const old=asset.value,name=slotNameGetter?.()||'character',id=await saveReferenceFileToLibrary(file,`${name}_ref${i+1}`);if(old&&old!==id){try{await deleteReferenceFileFromLibrary(old)}catch(_){}}asset.value=id;box.querySelector('[data-ref-name]').value=file.name||id;box.querySelector('[data-ref-enabled]').value='1';onChange?.();v35Toast(`Reference ${i+1} 저장 완료`,'success')}catch(err){v35Toast('Reference 저장 실패: '+err.message,'error',0)}finally{e.target.value=''}});box.querySelector('[data-ref-remove]')?.addEventListener('click',async()=>{const id=asset.value;if(id){try{await deleteReferenceFileFromLibrary(id)}catch(_){}}asset.value='';box.querySelector('[data-ref-name]').value='';box.querySelector('[data-ref-enabled]').value='0';preview.textContent='No image';onChange?.()})})}
+    function bindV35RefUi(container,slotNameGetter,onChange){const boxes=Array.from(container.querySelectorAll('[data-vref]'));boxes.forEach((box,i)=>{const asset=box.querySelector('[data-ref-asset]'),preview=box.querySelector('[data-ref-preview]');if(asset.value)readReferenceFileAsDataUrl(asset.value).then(data=>{if(data&&preview.isConnected)preview.innerHTML=`<img src="${escapeHtml(data)}" style="width:100%;height:100%;object-fit:contain">`}).catch(()=>{if(preview.isConnected)preview.textContent='불러오기 실패'});box.querySelector('[data-ref-file]')?.addEventListener('change',async e=>{const file=e.target.files?.[0];if(!file)return;try{const old=asset.value,name=slotNameGetter?.()||'character',id=await saveReferenceFileToLibrary(file,`${name}_ref${i+1}`);if(!box.isConnected)return;asset.value=id;box.querySelector('[data-ref-name]').value=file.name||id;box.querySelector('[data-ref-enabled]').value='1';onChange?.();if(old&&old!==id){try{await deleteReferenceFileFromLibrary(old)}catch(_){}}v35Toast(`참고 이미지 ${i+1} 저장 완료`,'success')}catch(err){v35Toast('참고 이미지 저장 실패: '+err.message,'error',0)}finally{e.target.value=''}});box.querySelector('[data-ref-remove]')?.addEventListener('click',async()=>{const id=asset.value;asset.value='';box.querySelector('[data-ref-name]').value='';box.querySelector('[data-ref-enabled]').value='0';preview.textContent='이미지 없음';onChange?.();if(id){try{await deleteReferenceFileFromLibrary(id)}catch(_){}}})})}
     function renderV35Characters(h){
         const g=getGlobalSettings(),r=getRoomSettings(),chars=r.characters||[],charUseCoords=g.naiSettings?.useCoords===true;
         let idx=Number(h.dataset.idx??0);
         if(idx>=chars.length)idx=Math.max(0,chars.length-1);
         const pc=r.pcCharacter||{},pcMode=String(pc.mode||'pov');
-        const PC_LABEL={pov:'POV · 화면에 안 나옴',visible:'화면에 등장',auto:'자동 판단'};
-        h.innerHTML=`<h2 class="page-title">🎭 캐릭터</h2><div class="page-desc">저장 캐릭터와 주인공 설정을 관리해. 이번 장면에 누가 나오는지는 스튜디오에서 골라.</div>
+        const PC_LABEL={pov:'1인칭 시점 · 주인공 눈으로 보기',visible:'화면에 등장',auto:'자동 판단'};
+        h.innerHTML=`<h2 class="page-title">🎭 캐릭터</h2><div class="page-desc">저장 캐릭터와 주인공 설정을 관리합니다. 이번 장면에 누가 나오는지는 스튜디오에서 골라 주세요.</div>
     <div class="master">
     <div class="list">
     <div class="charposbox">
     <div class="qhead">📍 캐릭터 위치 지정</div>
     <select class="select" id="c-coords"><option value="0" ${!charUseCoords?'selected':''}>자동 / 끄기</option><option value="1" ${charUseCoords?'selected':''}>캐릭터 좌표 사용</option></select>
-    <div class="help">좌표를 쓸지 말지만 정해. 실제 위치는 장면마다 스튜디오에서 정해.</div>
+    <div class="help">여기서는 좌표 사용 여부를 선택하세요. 실제 위치는 스튜디오에서 장면별로 정할 수 있습니다.</div>
     </div>
     <button class="pcbtn ${idx===-1?'active':''}" data-cidx="-1">
     <span class="pchead">주인공<span class="grow"></span><span class="badge">${pc.enabled?'켜짐':'꺼짐'}</span></span>
@@ -12936,7 +13289,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     <button class="btn" id="s-add-char" style="width:100%;margin-top:8px">＋ 캐릭터 추가</button>
     <div class="qbox">
     <div class="qhead">퀵 슬롯<span class="grow"></span><span class="badge">전역</span></div>
-    <div class="help">지금 저장된 캐릭터 구성 전체를 이름 붙여 보관해. 다른 방에서도 불러올 수 있어.</div>
+    <div class="help">저장 캐릭터와 주인공의 두 모드 프로필을 함께 보관합니다. 다른 방에서도 불러올 수 있습니다.</div>
     <select class="select" id="qs-select">${buildQuickSlotOptions(g.characterQuickSlots||[])}</select>
     <input class="input" id="qs-name" placeholder="새 이름으로 저장">
     <div class="qbtns"><button class="btn tiny" id="qs-load">불러오기</button><button class="btn tiny" id="qs-save">현재 구성 저장</button><span class="grow"></span><button class="btn tiny ghost" id="qs-del">삭제</button></div>
@@ -12960,9 +13313,10 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         };
         h.querySelector('#qs-save').onclick=()=>{
             const name=h.querySelector('#qs-name').value.trim();
-            if(!name){v35Toast('퀵 슬롯 이름을 입력해.','error');return}
+            if(!name){v35Toast('퀵 슬롯 이름을 입력하세요.','error');return}
             const gg=getGlobalSettings(),list=[...(gg.characterQuickSlots||[])];
-            const slot={name,characters:cloneCharacterSlots(getRoomSettings().characters||[]),updatedAt:Date.now()};
+            const room=getRoomSettings();
+            const slot={name,characters:cloneCharacterSlots(room.characters),pcCharacter:normalizePcCharacter(room.pcCharacter)};
             const at=list.findIndex(x=>String(x.name||'').trim()===name);
             if(at>=0)list[at]=slot;else list.push(slot);
             saveGlobalSettings({...gg,characterQuickSlots:list});
@@ -12972,9 +13326,10 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         h.querySelector('#qs-load').onclick=()=>{
             const name=h.querySelector('#qs-select').value;
             const slot=getQuickSlotByName(getGlobalSettings().characterQuickSlots||[],name);
-            if(!slot){v35Toast('불러올 퀵 슬롯이 없어.','error');return}
+            if(!slot){v35Toast('불러올 퀵 슬롯이 없습니다.','error');return}
             const rr=getRoomSettings();
             rr.characters=cloneCharacterSlots(slot.characters);
+            if(slot.pcCharacter) rr.pcCharacter=normalizePcCharacter(slot.pcCharacter);
             saveRoomSettings(rr);
             h.dataset.idx='0';
             renderV35Characters(h);
@@ -12993,7 +13348,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     }
     function renderV35CharDetail(d,idx){
         const r=getRoomSettings(),c=r.characters?.[idx];
-        if(!c){d.innerHTML='<div class="help">캐릭터를 선택해.</div>';return}
+        if(!c){d.innerHTML='<div class="help">캐릭터를 선택하세요.</div>';return}
         const refs=normalizeCharacterReferences(c);
         const refOn=refs.some(x=>x.enabled);
         const storedRefCount=refs.filter(x=>!!String(x.assetId||'').trim()).length;
@@ -13001,18 +13356,18 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         d.innerHTML=`<div class="section" style="padding-top:0">
     <div class="chartop"><b class="charname">${escapeHtml(getCharacterSlotName(c)||`캐릭터 ${idx+1}`)}</b>
     <span class="badge ${refOn&&!refUnsupported?'ok':''}">${refUnsupported?`레퍼런스 ${storedRefCount}개 저장됨 · V5 미지원`:(refOn?'레퍼런스 켜짐':storedRefCount?`레퍼런스 ${storedRefCount}개 저장됨`:'레퍼런스 꺼짐')}</span>
-    <span class="grow"></span><span class="help">바꾸면 자동으로 저장돼</span></div>
+    <span class="grow"></span><span class="help">변경하면 자동으로 저장됩니다</span></div>
     <div class="grid2">
     <div class="field"><label>이름</label><input class="input" id="c-name" value="${escapeHtml(getCharacterSlotName(c))}"></div>
-    <div class="field"><label>별칭 <span class="labelnote">본문에서 이렇게 불려도 같은 사람</span></label>${v35TagFieldHtml('c-alias',normalizeCharacterAliases(c.aliases).join(', '),'별칭 입력 후 Enter')}</div>
+    <div class="field"><label>별칭 <span class="labelnote">본문에서 같은 인물을 가리키는 이름</span></label>${v35TagFieldHtml('c-alias',normalizeCharacterAliases(c.aliases).join(', '),'별칭 입력 후 엔터')}</div>
     </div>
-    <div class="field"><label>외형 <span class="labelnote">거의 안 바뀌는 것</span></label>${v35TagFieldHtml('c-app',c.appearanceTags||c.tags||'','태그 입력 후 Enter')}</div>
-    <div class="field"><label>기본 의상 <span class="labelnote">장면에서 바뀌면 자동으로 덮어씀</span></label>${v35TagFieldHtml('c-outfit',c.outfitTags||'','태그 입력 후 Enter')}</div>
-    <div class="field"><label>이 캐릭터 전용 UC</label><textarea class="ta compact" id="c-uc" placeholder="비워두면 기본 UC를 써">${escapeHtml(c.uc||'')}</textarea></div>
+    <div class="field"><label>외형 <span class="labelnote">머리색·눈매 등 일정한 특징</span></label>${v35TagFieldHtml('c-app',c.appearanceTags||c.tags||'','태그 입력 후 엔터')}</div>
+    <div class="field"><label>기본 의상 <span class="labelnote">장면에 다른 의상이 명시되면 해당 의상 적용</span></label>${v35TagFieldHtml('c-outfit',c.outfitTags||'','태그 입력 후 엔터')}</div>
+    <div class="field"><label>이 캐릭터에서 제외할 요소</label><textarea class="ta compact" id="c-uc" placeholder="비워 두면 기본 제외 태그가 적용됩니다">${escapeHtml(c.uc||'')}</textarea></div>
     </div>
-    <div class="section"><div class="section-title">레퍼런스<span class="grow"></span><span class="help">${refUnsupported?'현재 V5에서는 생성에 적용되지 않아. 저장·편집은 그대로 가능해.':'얼굴을 고정하고 싶을 때만 켜'}</span></div>${refs.map(v35RefHtml).join('')}</div>
+    <div class="section"><div class="section-title">레퍼런스<span class="grow"></span><span class="help">${refUnsupported?'현재 V5에서는 생성에 적용되지 않습니다. 저장·편집은 그대로 가능합니다.':'얼굴을 일정하게 유지하려면 켜 주세요'}</span></div>${refs.map(v35RefHtml).join('')}</div>
     <div class="section"><div class="dangerline">
-    <div><b>이 캐릭터 삭제</b><div class="help">슬롯과 레퍼런스 이미지가 함께 사라져. 되돌릴 수 없어.</div></div>
+    <div><b>이 캐릭터 삭제</b><div class="help">슬롯과 레퍼런스 이미지가 함께 사라집니다. 되돌릴 수 없습니다.</div></div>
     <span class="grow"></span><button class="btn danger tiny" id="c-del">삭제</button>
     </div></div>`;
 
@@ -13051,17 +13406,119 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 
         d.querySelector('#c-del').onclick=async()=>{
             const rr=getRoomSettings();
-            if(rr.characters.length<=1){v35Toast('캐릭터 슬롯은 최소 1개 남겨야 해.','error');return}
+            if(rr.characters.length<=1){v35Toast('캐릭터 슬롯은 최소 1개 남겨야 합니다.','error');return}
             if(!confirm('이 캐릭터 슬롯을 삭제할까요?'))return;
-            for(const ref of refs){if(ref.assetId){try{await deleteReferenceFileFromLibrary(ref.assetId)}catch(_){}}}
             rr.characters.splice(idx,1);
             saveRoomSettings(rr);
+            for(const ref of refs){if(ref.assetId){try{await deleteReferenceFileFromLibrary(ref.assetId)}catch(_){}}}
             openV35Settings('characters');
         };
     }
 
 
-    function renderV35PcDetail(d){const r=getRoomSettings(),pc=normalizePcCharacter(r.pcCharacter||{}),mode=normalizePcSlotMode(pc.mode),profileKey=mode==='visible'?'visible':'pov',profile=normalizePcModeProfile(pc.modeProfiles?.[profileKey]||{},'PC'),refs=normalizeCharacterReferences(profile),storedRefCount=refs.filter(x=>!!String(x.assetId||'').trim()).length,refUnsupported=!supportsNaiPreciseReference(getGlobalSettings().naiModel)&&storedRefCount>0;d.innerHTML=`<div class="section" style="padding-top:0"><div class="section-title">Player Character</div><div class="field"><label>Enabled</label><select class="select" id="pc-en"><option value="1" ${pc.enabled?'selected':''}>켜기</option><option value="0" ${!pc.enabled?'selected':''}>끄기</option></select></div><div class="field"><label>Mode</label><select class="select" id="pc-mode"><option value="pov" ${mode==='pov'?'selected':''}>POV</option><option value="visible" ${mode==='visible'?'selected':''}>Visible</option><option value="auto" ${mode==='auto'?'selected':''}>자동</option></select></div><div class="help">Auto는 POV 프로필을 편집해. Visible은 별도 프로필을 사용해.</div><div class="field"><label>이름</label><input class="input" id="pc-name" value="${escapeHtml(profile.name||'PC')}"></div><div class="field"><label>Appearance</label><textarea class="ta default" id="pc-app">${escapeHtml(profile.appearanceTags||'')}</textarea></div><div class="field"><label>Default outfit</label><textarea class="ta compact" id="pc-out">${escapeHtml(profile.outfitTags||'')}</textarea></div><div class="field"><label>UC</label><textarea class="ta compact" id="pc-uc">${escapeHtml(profile.uc||'')}</textarea></div></div><div class="section"><div class="section-title">레퍼런스 · ${profileKey.toUpperCase()} 프로필<span class="grow"></span>${refUnsupported?`<span class="help">레퍼런스 ${storedRefCount}개 저장됨 · V5 미지원</span>`:''}</div>${refs.map(v35RefHtml).join('')}</div>`;const saveProfile=()=>{const rr=getRoomSettings(),cur=normalizePcCharacter(rr.pcCharacter||{}),key=profileKey,old=normalizePcModeProfile(cur.modeProfiles?.[key]||{},'PC'),updated={...old,name:d.querySelector('#pc-name').value.trim()||'PC',appearanceTags:d.querySelector('#pc-app').value.trim(),outfitTags:d.querySelector('#pc-out').value.trim(),uc:d.querySelector('#pc-uc').value.trim()};applyLegacyReferenceFields(updated,v35CollectRefs(d,refs));cur.enabled=d.querySelector('#pc-en').value==='1';cur.mode=mode;cur.modeProfiles={...cur.modeProfiles,[key]:updated};rr.pcCharacter=normalizePcCharacter(cur);saveRoomSettings(rr);v35Saved()};d.querySelector('#pc-en').addEventListener('change',saveProfile);d.querySelectorAll('#pc-name,#pc-app,#pc-out,#pc-uc,[data-ref-enabled],[data-ref-type],[data-ref-strength],[data-ref-fidelity]').forEach(x=>x?.addEventListener('change',saveProfile));d.querySelector('#pc-mode').addEventListener('change',e=>{saveProfile();const rr=getRoomSettings(),cur=normalizePcCharacter(rr.pcCharacter||{});cur.mode=normalizePcSlotMode(e.target.value);rr.pcCharacter=normalizePcCharacter(cur);saveRoomSettings(rr);v35Saved();renderV35PcDetail(d)});bindV35RefUi(d,()=>d.querySelector('#pc-name').value.trim()||'pc',saveProfile)}
+    function renderV35PcDetail(d, selectedPreset = '') {
+        const roomId = getRoomId();
+        const pc = getRoomPcCharacter();
+        const mode = pc.mode;
+        const profileKey = mode === 'visible' ? 'visible' : 'pov';
+        const profile = pc.modeProfiles[profileKey];
+        const refs = normalizeCharacterReferences(profile);
+        const storedRefCount = refs.filter(ref => ref.assetId).length;
+        const refUnsupported = !supportsNaiPreciseReference(getGlobalSettings().naiModel) && storedRefCount > 0;
+        d.innerHTML = `<div class="section" style="padding-top:0"><div class="section-title">주인공 설정</div>
+            <div class="field"><label>주인공 사용</label><select class="select" id="pc-en"><option value="1" ${pc.enabled?'selected':''}>켜기</option><option value="0" ${!pc.enabled?'selected':''}>끄기</option></select></div>
+            <div class="field"><label>등장 방식</label><select class="select" id="pc-mode"><option value="pov" ${mode==='pov'?'selected':''}>1인칭 시점</option><option value="visible" ${mode==='visible'?'selected':''}>화면에 등장</option><option value="auto" ${mode==='auto'?'selected':''}>자동</option></select></div><div class="help">이 방에 자동으로 저장됩니다. 자동과 1인칭 시점은 같은 외형을 사용하며, 화면에 등장할 때의 외형은 별도로 저장됩니다.</div>
+            <div class="field"><label for="pc-name">주인공 이름 <span class="labelnote">기본 이름은 PC</span></label><input class="input" id="pc-name" value="${escapeHtml(profile.name||'PC')}"></div>
+            <div class="field"><label>외형 태그</label><textarea class="ta default" id="pc-app" placeholder="머리색, 눈매, 체형 등">${escapeHtml(profile.appearanceTags||'')}</textarea></div>
+            <div class="field"><label>기본 의상</label><textarea class="ta compact" id="pc-out" placeholder="평소 입는 옷과 장신구">${escapeHtml(profile.outfitTags||'')}</textarea></div>
+            <div class="field"><label>제외할 요소 (네거티브 태그)</label><textarea class="ta compact" id="pc-uc" placeholder="이 주인공에게 그리지 않았으면 하는 요소">${escapeHtml(profile.uc||'')}</textarea></div></div>
+            <div class="section">
+                <div class="section-title">페소 외형 프리셋</div>
+                <div class="help">현재 모드의 이름·외형·의상·제외할 요소·참고 이미지를 보관합니다. 다른 방이나 다른 모드에도 불러올 수 있습니다.</div>
+                <div class="field"><label for="pc-preset-name">프리셋 이름</label>
+                    <input class="input" id="pc-preset-name" placeholder="예: 김크붕ㆍ평상복"></div>
+                <button class="btn" type="button" id="pc-preset-save">현재 외형 저장</button>
+                <div class="field"><label for="pc-preset-list">저장한 외형</label>
+                    <select class="select" id="pc-preset-list"></select></div>
+                <div class="qbtns"><button class="btn" type="button" id="pc-preset-apply">이 모드에 적용</button>
+                    <button class="btn ghost" type="button" id="pc-preset-delete">삭제</button></div>
+            </div><div class="section"><div class="section-title">참고 이미지 · ${profileKey === 'visible' ? '화면에 등장' : '1인칭 시점'}<span class="grow"></span>${refUnsupported?`<span class="help">레퍼런스 ${storedRefCount}개 저장됨 · V5 미지원</span>`:''}</div>${refs.map(v35RefHtml).join('')}</div>`;
+        const field = selector => d.querySelector(selector);
+        const presets = field('#pc-preset-list');
+        const presetName = field('#pc-preset-name');
+        const readPresets = () => getGlobalSettings().pcAppearancePresets;
+        function refreshPresets(selected) {
+            const list = readPresets();
+            presets.replaceChildren(new Option(list.length ? '외형 선택…' : '저장한 외형 없음', ''));
+            for (const preset of list) presets.add(new Option(preset.name, preset.name));
+            presets.value = selected || '';
+            field('#pc-preset-apply').disabled = field('#pc-preset-delete').disabled = !presets.value;
+        }
+        refreshPresets(selectedPreset);
+        presets.onchange = () => {
+            presetName.value = presets.value;
+            field('#pc-preset-apply').disabled = field('#pc-preset-delete').disabled = !presets.value;
+        };
+        function saveProfile(nextMode = mode) {
+            if (getRoomId() !== roomId || !presets.isConnected) throw new Error('방이 바뀌었습니다. 주인공 설정을 다시 열어 주세요.');
+            const room = getRoomSettings();
+            const current = room.pcCharacter;
+            const updated = normalizePcModeProfile({
+                name: field('#pc-name').value.trim() || 'PC',
+                appearanceTags: field('#pc-app').value,
+                outfitTags: field('#pc-out').value,
+                uc: field('#pc-uc').value.trim(),
+                references: v35CollectRefs(d, refs)
+            });
+            current.enabled = field('#pc-en').value === '1';
+            current.mode = nextMode;
+            current.modeProfiles[profileKey] = updated;
+            saveRoomSettings(room);
+            v35Saved();
+            return updated;
+        }
+        const run = action => {
+            try { action(); }
+            catch (err) { v35Toast(err.message || String(err), 'error', 0); }
+        };
+        const saveFields = () => run(() => saveProfile());
+        d.querySelectorAll('#pc-name,#pc-app,#pc-out,#pc-uc').forEach(el => el.addEventListener('input', saveFields));
+        d.querySelectorAll('[data-ref-enabled],[data-ref-type],[data-ref-strength],[data-ref-fidelity]')
+            .forEach(el => el.addEventListener('change', saveFields));
+        const refreshCharacters = () => renderV35Characters(d.closest('#v35-settings-page'));
+        field('#pc-en').onchange = () => run(() => { saveProfile(); refreshCharacters(); });
+        field('#pc-mode').onchange = e => run(() => { saveProfile(e.target.value); refreshCharacters(); });
+        bindV35RefUi(d, () => field('#pc-name').value.trim() || 'pc', () => saveProfile());
+
+        field('#pc-preset-save').onclick = () => run(() => {
+            const name = presetName.value.trim();
+            if (!name) { presetName.focus(); return v35Toast('저장할 외형 이름을 입력하세요.', 'info'); }
+            const list = readPresets();
+            if (getQuickSlotByName(list, name) && !confirm(`“${name}”에 현재 외형을 덮어쓸까요?`)) return;
+            const updated = saveProfile();
+            v35SaveGlobal({ pcAppearancePresets: [...list.filter(p => p.name !== name), { name, profile: updated }] });
+            refreshPresets(name);
+            v35Toast(`외형 저장됨 · ${name}`, 'success');
+        });
+        field('#pc-preset-apply').onclick = () => run(() => {
+            if (getRoomId() !== roomId) throw new Error('방이 바뀌었습니다. 주인공 설정을 다시 열어 주세요.');
+            const saved = getQuickSlotByName(readPresets(), presets.value);
+            if (!saved) return refreshPresets('');
+            const room = getRoomSettings();
+            room.pcCharacter.modeProfiles[profileKey] = normalizePcModeProfile(saved.profile);
+            saveRoomSettings(room);
+            renderV35PcDetail(d, saved.name);
+            v35Saved();
+            v35Toast(`외형 적용됨 · ${saved.name}`, 'success');
+        });
+        field('#pc-preset-delete').onclick = () => run(() => {
+            const name = presets.value;
+            if (!name || !confirm(`저장한 외형 “${name}”을 삭제할까요?`)) return;
+            v35SaveGlobal({ pcAppearancePresets: readPresets().filter(p => p.name !== name) });
+            presetName.value = '';
+            refreshPresets('');
+        });
+    }
 
 
     /* ============================================================
@@ -13182,7 +13639,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 #csp-v35-root .fold-d{margin-bottom:var(--s3)}
 #csp-v35-root .fold-d[open] .fold{border-bottom-left-radius:0;border-bottom-right-radius:0}
 #csp-v35-root .stat{background:var(--sf2);border-radius:var(--r2);padding:var(--s4)}
-#csp-v35-root .stat span{display:block;font-size:12px;line-height:16px;color:var(--tx3)}
+#csp-v35-root .stat > span{display:block;font-size:12px;line-height:16px;color:var(--tx3)}
 #csp-v35-root .stat b{display:block;font-size:20px;line-height:26px;font-weight:600;margin-top:2px}
 #csp-v35-root .stat b em{font-style:normal;font-size:13px;font-weight:400;color:var(--tx3);margin-left:2px}
 #csp-v35-root .folder-foot{display:flex;align-items:center;gap:var(--s2)}
@@ -13398,7 +13855,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         const chars=s?.promptState?.charPrompts||[];
         if(!chars.length)return '';
         const grid5=getNaiModelCapability(v35Model()).coordinateMode==='grid5';
-        return `<div class="pos-layer ${grid5?'grid5':''}" id="v35-pos-layer">${chars.map((c,i)=>{const center=normalizeNaiCharacterCenter(c.center,v35Model())||makeDefaultCenter(i,chars.length);return `<button class="pos-dot" type="button" data-pos-index="${i}" style="left:${center.x*100}%;top:${center.y*100}%" title="${escapeHtml(c.name||`Character ${i+1}`)} · ${center.x.toFixed(2)} / ${center.y.toFixed(2)}">${i+1}</button>`}).join('')}<div class="pos-hud">위치 편집 · ${grid5?'V4.5 5×5 격자':'V5 자유 좌표'} <button class="btn tiny" id="v35-pos-done" type="button">완료</button></div></div>`
+        return `<div class="pos-layer ${grid5?'grid5':''}" id="v35-pos-layer">${chars.map((c,i)=>{const center=normalizeNaiCharacterCenter(c.center,v35Model())||makeDefaultCenter(i,chars.length);return `<button class="pos-dot" type="button" data-pos-index="${i}" style="left:${center.x*100}%;top:${center.y*100}%" title="${escapeHtml(c.name||`캐릭터 ${i+1}`)} · ${center.x.toFixed(2)} / ${center.y.toFixed(2)}">${i+1}</button>`}).join('')}<div class="pos-hud">위치 편집 · ${grid5?'V4.5 5×5 격자':'V5 자유 좌표'} <button class="btn tiny" id="v35-pos-done" type="button">완료</button></div></div>`
     }
 
     function bindV35PositionOverlay(root){
@@ -13411,14 +13868,14 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             if(grid5){x=Math.round(x*4)/4;y=Math.round(y*4)/4}else if(e.shiftKey){x=Math.round(x/0.05)*0.05;y=Math.round(y/0.05)*0.05}
             const idx=Number(dot.dataset.posIndex),char=s.promptState.charPrompts?.[idx];if(!char)return;
             char.center={x:Number(x.toFixed(3)),y:Number(y.toFixed(3))};s.generation.useCoords=true;s.characterDirty=true;
-            dot.style.left=`${x*100}%`;dot.style.top=`${y*100}%`;dot.title=`${char.name||`Character ${idx+1}`} · ${x.toFixed(2)} / ${y.toFixed(2)}`;
+            dot.style.left=`${x*100}%`;dot.style.top=`${y*100}%`;dot.title=`${char.name||`캐릭터 ${idx+1}`} · ${x.toFixed(2)} / ${y.toFixed(2)}`;
         };
         layer.querySelectorAll('.pos-dot').forEach(dot=>{
             let dragging=false;
             dot.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();dragging=true;dot.setPointerCapture?.(e.pointerId);setPoint(dot,e)});
             dot.addEventListener('pointermove',e=>{if(dragging)setPoint(dot,e)});
             dot.addEventListener('pointerup',e=>{if(dragging)setPoint(dot,e);dragging=false});dot.addEventListener('pointercancel',()=>dragging=false);
-            dot.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();const idx=Number(dot.dataset.posIndex),char=s.promptState.charPrompts?.[idx];if(!char)return;const c=normalizeNaiCharacterCenter(char.center,v35Model())||makeDefaultCenter(idx,s.promptState.charPrompts.length),step=grid5?.25:(e.shiftKey?.05:.01);if(e.key==='ArrowLeft')c.x-=step;if(e.key==='ArrowRight')c.x+=step;if(e.key==='ArrowUp')c.y-=step;if(e.key==='ArrowDown')c.y+=step;char.center=normalizeNaiCharacterCenter(c,v35Model())||c;s.generation.useCoords=true;s.characterDirty=true;/* 다시 그리면 점의 포커스가 사라져 화살표를 한 번밖에 못 누른다. 제자리에서 옮긴다. */dot.style.left=`${char.center.x*100}%`;dot.style.top=`${char.center.y*100}%`;dot.title=`${char.name||`Character ${idx+1}`} · ${char.center.x.toFixed(2)} / ${char.center.y.toFixed(2)}`;const d=root.querySelector('#v35-dirty');if(d)d.textContent='● 프롬프트 수정됨'});
+            dot.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();const idx=Number(dot.dataset.posIndex),char=s.promptState.charPrompts?.[idx];if(!char)return;const c=normalizeNaiCharacterCenter(char.center,v35Model())||makeDefaultCenter(idx,s.promptState.charPrompts.length),step=grid5?.25:(e.shiftKey?.05:.01);if(e.key==='ArrowLeft')c.x-=step;if(e.key==='ArrowRight')c.x+=step;if(e.key==='ArrowUp')c.y-=step;if(e.key==='ArrowDown')c.y+=step;char.center=normalizeNaiCharacterCenter(c,v35Model())||c;s.generation.useCoords=true;s.characterDirty=true;/* 다시 그리면 점의 포커스가 사라져 화살표를 한 번밖에 못 누른다. 제자리에서 옮긴다. */dot.style.left=`${char.center.x*100}%`;dot.style.top=`${char.center.y*100}%`;dot.title=`${char.name||`캐릭터 ${idx+1}`} · ${char.center.x.toFixed(2)} / ${char.center.y.toFixed(2)}`;const d=root.querySelector('#v35-dirty');if(d)d.textContent='● 프롬프트 수정됨'});
         })
     }
 
@@ -13426,9 +13883,9 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         if(!body||cspV35Session?.inspector!=='prompt')return;
         const block=document.createElement('div');
         block.className='prompt-block';
-        block.innerHTML=`<div class="prompt-head"><b>프롬프트 도구</b><span class="grow"></span><span class="help">Danbooru</span></div><div class="field"><label>Danbooru 태그북 검색</label><div style="display:flex;gap:6px"><input class="input" id="v35-tag-search" placeholder="open mouth / 입 벌림" style="min-width:0;flex:1"><button class="btn" id="v35-tag-search-btn" type="button">검색</button></div><div id="v35-tag-results" class="help">검색 결과는 복사해서 원하는 프롬프트에 붙여넣어.</div></div>`;
+        block.innerHTML=`<div class="prompt-head"><b>프롬프트 도구</b><span class="grow"></span><span class="help">단부루</span></div><div class="field"><label>단부루 태그북 검색</label><div style="display:flex;gap:6px"><input class="input" id="v35-tag-search" placeholder="open mouth / 입 벌림" style="min-width:0;flex:1"><button class="btn" id="v35-tag-search-btn" type="button">검색</button></div><div id="v35-tag-results" class="help">검색 결과는 복사해서 원하는 프롬프트에 붙여넣으세요.</div></div>`;
         body.appendChild(block);
-        const run=async()=>{const q=block.querySelector('#v35-tag-search').value.trim(),out=block.querySelector('#v35-tag-results');if(!q){out.textContent='검색어를 입력해.';return}out.textContent='태그북 검색 중…';try{const result=await searchDanbooruTagbook(q,12),rows=result.rows||[];out.innerHTML=rows.length?rows.map((r,i)=>`<div class="tag-result"><div class="tag-result-main"><code>${escapeHtml(r.tag||r.name||'')}</code><span class="tag-result-desc">${escapeHtml(r.ko||r.translation||r.wiki||'설명 없음')}</span></div><button class="btn tiny" data-copy-tag="${i}">복사</button></div>`).join(''):'결과 없음';out.querySelectorAll('[data-copy-tag]').forEach(btn=>btn.onclick=async()=>{const row=rows[Number(btn.dataset.copyTag)],tag=String(row?.tag||row?.name||'');if(tag){await copyTextToClipboard(tag);v35Toast(`태그 복사: ${tag}`,'success')}})}catch(err){out.textContent='검색 실패 · '+(err?.message||err)}};
+        const run=async()=>{const q=block.querySelector('#v35-tag-search').value.trim(),out=block.querySelector('#v35-tag-results');if(!q){out.textContent='검색어를 입력하세요.';return}out.textContent='태그북 검색 중…';try{const result=await searchDanbooruTagbook(q,12),rows=result.rows||[];out.innerHTML=rows.length?rows.map((r,i)=>`<div class="tag-result"><div class="tag-result-main"><code>${escapeHtml(r.tag||r.name||'')}</code><span class="tag-result-desc">${escapeHtml(r.ko||r.translation||r.wiki||'설명 없음')}</span></div><button class="btn tiny" data-copy-tag="${i}">복사</button></div>`).join(''):'결과 없음';out.querySelectorAll('[data-copy-tag]').forEach(btn=>btn.onclick=async()=>{const row=rows[Number(btn.dataset.copyTag)],tag=String(row?.tag||row?.name||'');if(tag){await copyTextToClipboard(tag);v35Toast(`태그 복사: ${tag}`,'success')}})}catch(err){out.textContent='검색 실패 · '+(err?.message||err)}};
         block.querySelector('#v35-tag-search-btn').onclick=run;
         block.querySelector('#v35-tag-search').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run()}};
     }
@@ -13465,20 +13922,20 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             <div class="field"><label for="s-openai-effort">추론 강도</label>
                 <select class="select" id="s-openai-effort">${buildOpenAiReasoningOptionsHtml(g.openaiReasoningEffort)}</select>
             </div>
-            <div class="field"><label for="s-openai-key">API 키</label>
-                <input class="input" id="s-openai-key" type="password" autocomplete="off" spellcheck="false" placeholder="${g.openaiApiKey?'저장됨 · 변경할 때만 입력':'OpenAI API Key'}">
+            <div class="field"><label for="s-openai-key">연결 키 (API 키)</label>
+                <input class="input" id="s-openai-key" type="password" autocomplete="off" spellcheck="false" placeholder="${g.openaiApiKey?'저장됨 · 변경할 때만 입력':'OpenAI API 키'}">
             </div>
         </div>`;
         const providerPanel=provider==='deepseek'
-            ? `<div class="section"><div class="section-title">🧠 DeepSeek <span class="badge ${g.deepseekApiKey?'ok':''}">${g.deepseekApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>모델</label><select class="select" id="s-deep-model">${buildDeepSeekModelOptionsHtml(g.deepseekModel)}</select></div><div class="field"><label>API 키</label><input class="input" id="s-deep-key" type="password" placeholder="${g.deepseekApiKey?'저장됨 · 변경할 때만 입력':'DeepSeek API Key'}"></div></div>`
+            ? `<div class="section"><div class="section-title">🧠 DeepSeek <span class="badge ${g.deepseekApiKey?'ok':''}">${g.deepseekApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>모델</label><select class="select" id="s-deep-model">${buildDeepSeekModelOptionsHtml(g.deepseekModel)}</select></div><div class="field"><label>연결 키 (API 키)</label><input class="input" id="s-deep-key" type="password" placeholder="${g.deepseekApiKey?'저장됨 · 변경할 때만 입력':'DeepSeek API 키'}"></div></div>`
             : provider==='firebase'
-                ? `<div class="section"><div class="section-title">🔥 Firebase AI Logic <span class="badge ${g.firebaseConfigJson?'ok':''}">${g.firebaseConfigJson?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>Firebase 설정</label><textarea class="ta compact" id="s-firebase" placeholder="${g.firebaseConfigJson?'저장됨 · 변경할 때만 입력':'firebaseConfig'}"></textarea></div><div class="field"><label>App Check 디버그 토큰</label><input class="input" id="s-fappcheck" type="password" autocomplete="off" spellcheck="false" placeholder="${g.firebaseAppCheckDebugToken?'저장됨 · 변경할 때만 입력':'123a4567-b89c-12d3-e456-789012345678'}"></div><div class="grid2"><div class="field"><label>리전</label><input class="input" id="s-floc" value="${escapeHtml(g.firebaseLocation||'global')}"></div><div class="field"><label>SDK</label><input class="input" id="s-fsdk" value="${escapeHtml(g.firebaseSdkVersion||'12.5.0')}"></div></div></div>`
-                : `<div class="section"><div class="section-title">✨ Google Gemini <span class="badge ${g.googleApiKey?'ok':''}">${g.googleApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>API 키</label><input class="input" id="s-google-key" type="password" placeholder="${g.googleApiKey?'저장됨 · 변경할 때만 입력':'Gemini API Key'}"></div></div>`;
+                ? `<div class="section"><div class="section-title">🔥 Firebase AI Logic <span class="badge ${g.firebaseConfigJson?'ok':''}">${g.firebaseConfigJson?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>Firebase 설정</label><textarea class="ta compact" id="s-firebase" placeholder="${g.firebaseConfigJson?'저장됨 · 변경할 때만 입력':'파이어베이스 설정값'}"></textarea></div><div class="field"><label>앱 인증용 디버그 토큰</label><input class="input" id="s-fappcheck" type="password" autocomplete="off" spellcheck="false" placeholder="${g.firebaseAppCheckDebugToken?'저장됨 · 변경할 때만 입력':'123a4567-b89c-12d3-e456-789012345678'}"></div><div class="grid2"><div class="field"><label>리전</label><input class="input" id="s-floc" value="${escapeHtml(g.firebaseLocation||'global')}"></div><div class="field"><label>개발 도구 버전 (SDK)</label><input class="input" id="s-fsdk" value="${escapeHtml(g.firebaseSdkVersion||'12.5.0')}"></div></div></div>`
+                : `<div class="section"><div class="section-title">✨ Google Gemini <span class="badge ${g.googleApiKey?'ok':''}">${g.googleApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="grid2"><div class="field"><label>모델</label><select class="select" id="s-google-model">${buildGeminiModelOptionsHtml(g.googleModel)}</select></div><div class="field"><label>추론</label><select class="select" id="s-thinking"><option value="auto" ${g.geminiThinkingMode==='auto'?'selected':''}>자동</option><option value="fast" ${g.geminiThinkingMode==='fast'?'selected':''}>빠름</option><option value="normal" ${g.geminiThinkingMode==='normal'?'selected':''}>보통</option><option value="deep" ${g.geminiThinkingMode==='deep'?'selected':''}>깊게</option></select></div></div><div class="field"><label>연결 키 (API 키)</label><input class="input" id="s-google-key" type="password" placeholder="${g.googleApiKey?'저장됨 · 변경할 때만 입력':'Gemini API 키'}"></div></div>`;
 
-        h.innerHTML=`<h2 class="page-title">🔌 연결</h2><div class="page-desc">장면 분석 API와 NovelAI 인증을 관리해.</div>
-        <div class="section" style="padding-top:0"><div class="setting-row"><div class="setting-label"><b>장면 분석 API</b><span class="help">ScenePlan을 생성할 때 사용할 API</span></div><select class="select" id="s-provider"><option value="ai-studio" ${provider==='ai-studio'?'selected':''}>Google Gemini API</option><option value="firebase" ${provider==='firebase'?'selected':''}>Firebase AI Logic</option><option value="deepseek" ${provider==='deepseek'?'selected':''}>DeepSeek API</option><option value="openai" ${provider==='openai'?'selected':''}>OpenAI API (GPT)</option></select></div><div class="status-line" id="s-conn-status"></div>${provider!=='openai'?'<div class="help">GPT 추론 강도를 고르려면 위에서 OpenAI API (GPT)를 선택해줘.</div>':''}</div>
+        h.innerHTML=`<h2 class="page-title">🔌 연결</h2><div class="page-desc">장면 분석 API와 NovelAI 인증을 관리합니다.</div>
+        <div class="section" style="padding-top:0"><div class="setting-row"><div class="setting-label"><b>장면 분석 API</b><span class="help">대화를 읽고 삽화 장면을 정할 서비스</span></div><select class="select" id="s-provider"><option value="ai-studio" ${provider==='ai-studio'?'selected':''}>Google Gemini API</option><option value="firebase" ${provider==='firebase'?'selected':''}>Firebase AI Logic</option><option value="deepseek" ${provider==='deepseek'?'selected':''}>DeepSeek API</option><option value="openai" ${provider==='openai'?'selected':''}>OpenAI API (GPT)</option></select></div><div class="status-line" id="s-conn-status"></div>${provider!=='openai'?'<div class="help">GPT 추론 강도를 고르려면 위에서 OpenAI API (GPT)를 선택해 주세요.</div>':''}</div>
         ${provider==='openai'?openAiPanel:providerPanel}
-        <div class="section"><div class="section-title">🎨 NovelAI <span class="badge ${g.naiApiKey?'ok':''}">${g.naiApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>영구 API 토큰</label><input class="input" id="s-nai-key" type="password" placeholder="${g.naiApiKey?'저장됨 · 변경할 때만 입력':'NovelAI token'}"></div></div>
+        <div class="section"><div class="section-title">🎨 NovelAI <span class="badge ${g.naiApiKey?'ok':''}">${g.naiApiKey?'● 설정됨':'○ 미설정'}</span></div><div class="field"><label>영구 API 토큰</label><input class="input" id="s-nai-key" type="password" placeholder="${g.naiApiKey?'저장됨 · 변경할 때만 입력':'NovelAI 인증 토큰'}"></div></div>
         <div class="section"><div class="connection-actions"><button class="btn primary connection-test" id="s-test-scene">선택한 장면 분석 API 테스트</button><button class="btn" id="s-test-nai">NovelAI 테스트</button><div class="grow"></div><button class="btn danger" id="s-clear-creds">인증정보 전체 삭제</button></div></div>`;
 
         let timer=0;
@@ -13508,29 +13965,29 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         });
 
         const status=h.querySelector('#s-conn-status');
-        h.querySelector('#s-test-scene').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='장면 분석 API 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const req=getGeminiGenerateContentRequestConfig(draft);if(req.provider==='openai')req.reasoningEffort=OPENAI_DEFAULT_REASONING_EFFORT;const data=await requestGeminiGenerateContent(req,{contents:[{role:'user',parts:[{text:'Reply with exactly: OK'}]}],generationConfig:buildGeminiConnectionTestGenerationConfig(req)});if(!extractTextFromGeminiResponseData(data))throw new Error('응답 본문이 비어 있어요.');const providerName={openai:'OpenAI',deepseek:'DeepSeek',firebase:'Firebase AI Logic','ai-studio':'Google Gemini'}[req.provider];status.textContent=`● 연결 정상 · ${providerName} · ${req.model}`;v35Toast(`${providerName} 연결 정상`,'success')}catch(err){status.textContent='! 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
-        h.querySelector('#s-test-nai').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='NovelAI 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const result=await fetchNaiAnlasBalance(draft.naiApiKey||'');status.textContent=`● NAI 정상 · ${Number(result.total||0).toLocaleString()} Anlas`;v35Toast('NovelAI 연결 정상','success')}catch(err){status.textContent='! NAI 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
-        h.querySelector('#s-clear-creds').onclick=()=>{if(!confirm('Google / DeepSeek / OpenAI / Firebase / NovelAI 인증정보를 모두 삭제할까요?'))return;const cur=getGlobalSettings();saveGlobalSettings({...cur,googleApiKey:'',deepseekApiKey:'',openaiApiKey:'',firebaseConfigJson:'',firebaseAppCheckDebugToken:'',naiApiKey:''});v35Toast('인증정보를 삭제했어.','success');renderV35Connections(h)}
+        h.querySelector('#s-test-scene').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='장면 분석 API 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const req=getGeminiGenerateContentRequestConfig(draft);const data=await requestGeminiGenerateContent(req,{contents:[{role:'user',parts:[{text:'Reply with exactly: OK'}]}],generationConfig:buildGeminiConnectionTestGenerationConfig(req)});if(!extractTextFromGeminiResponseData(data))throw new Error('응답 본문이 비어 있어요.');const providerName={openai:'OpenAI',deepseek:'DeepSeek',firebase:'Firebase AI Logic','ai-studio':'Google Gemini'}[req.provider];status.textContent=`● 연결 정상 · ${providerName} · ${req.model}`;v35Toast(`${providerName} 연결 정상`,'success')}catch(err){status.textContent='! 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
+        h.querySelector('#s-test-nai').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='확인 중…';status.textContent='NovelAI 연결 확인 중…';try{const draft=v35ConnectionDraft(h);saveGlobalSettings(draft);const result=await fetchNaiAnlasBalance(draft.naiApiKey||'');status.textContent=`● 노벨AI 연결 정상 · ${Number(result.total||0).toLocaleString()} 안라스`;v35Toast('NovelAI 연결 정상','success')}catch(err){status.textContent='! 노벨AI 연결 실패 · '+(err?.message||err);v35Toast(status.textContent,'error',0)}finally{b.disabled=false;b.textContent=old}};
+        h.querySelector('#s-clear-creds').onclick=()=>{if(!confirm('Google / DeepSeek / OpenAI / Firebase / NovelAI 인증정보를 모두 삭제할까요?'))return;const cur=getGlobalSettings();saveGlobalSettings({...cur,googleApiKey:'',deepseekApiKey:'',openaiApiKey:'',firebaseConfigJson:'',firebaseAppCheckDebugToken:'',naiApiKey:''});v35Toast('인증정보를 삭제했습니다.','success');renderV35Connections(h)}
     }
     function renderV35GenerationDefaults(h){
         const g=getGlobalSettings(),s={...getDefaultNaiSettings(),...(g.naiSettings||{})},model=normalizeNaiModel(g.naiModel),fam=getNaiModelCapability(model).family;
         const SIZES=[['832x1216','세로','832 × 1216'],['1024x1024','정사각','1024 × 1024'],['1216x832','가로','1216 × 832']];
-        h.innerHTML=`<h2 class="page-title">🎨 생성</h2><div class="page-desc">스튜디오가 처음 열릴 때 쓰는 기본값이야. 장면마다 바꾸는 값은 스튜디오에서 조정해.</div>
+        h.innerHTML=`<h2 class="page-title">🎨 생성</h2><div class="page-desc">스튜디오가 처음 열릴 때 쓰는 기본값입니다. 장면마다 바꾸는 값은 스튜디오에서 조정하세요.</div>
     <div class="section" style="padding-top:0"><div class="section-title">기본 생성 설정</div>
-    <div class="grid2"><div class="field"><label>모델</label><select class="select" id="d-model">${buildNaiModelOptionsHtml(model)}</select></div><div class="field"><label>UC 프리셋</label><select class="select" id="d-uc">${buildNaiUcPresetOptionsHtml(getNaiUcPresetForModel(s,model),model)}</select></div></div>
+    <div class="grid2"><div class="field"><label>모델</label><select class="select" id="d-model">${buildNaiModelOptionsHtml(model)}</select></div><div class="field"><label>제외 태그 프리셋</label><select class="select" id="d-uc">${buildNaiUcPresetOptionsHtml(getNaiUcPresetForModel(s,model),model)}</select></div></div>
     <div class="field"><label>이미지 크기</label><div class="chips">${SIZES.map(([k,n,d])=>`<button type="button" class="chip" data-size="${k}">${n} <small>${d}</small></button>`).join('')}<button type="button" class="chip" id="d-size-manual">직접 입력</button></div>
     <div class="grid2" id="d-size-custom" style="display:none"><div class="field"><label>너비</label><input class="input" id="d-w" type="number" value="${s.width}"></div><div class="field"><label>높이</label><input class="input" id="d-h" type="number" value="${s.height}"></div></div></div>
-    <div class="grid2"><div class="field"><label>스텝</label><input class="input" id="d-steps" type="number" value="${s.steps}"></div>
-    ${fam==='v5'?`<div class="field"><label>V5 품질</label><select class="select" id="d-v5q"><option value="none" ${s.v5QualityPreset==='none'?'selected':''}>없음</option><option value="light" ${s.v5QualityPreset==='light'?'selected':''}>라이트</option><option value="standard" ${s.v5QualityPreset==='standard'?'selected':''}>표준</option></select><span class="help">V4.5를 고르면 이 자리에 V4.5 품질 태그가 나와</span></div>`:`<div class="field"><label>V4.5 품질 태그</label><select class="select" id="d-q45"><option value="1" ${s.qualityToggle!==false?'selected':''}>켜기</option><option value="0" ${s.qualityToggle===false?'selected':''}>끄기</option></select></div>`}</div>
+    <div class="grid2"><div class="field"><label>생성 단계 수</label><input class="input" id="d-steps" type="number" value="${s.steps}"></div>
+    ${fam==='v5'?`<div class="field"><label>V5 품질</label><select class="select" id="d-v5q"><option value="none" ${s.v5QualityPreset==='none'?'selected':''}>없음</option><option value="light" ${s.v5QualityPreset==='light'?'selected':''}>라이트</option><option value="standard" ${s.v5QualityPreset==='standard'?'selected':''}>표준</option></select><span class="help">V4.5를 고르면 이 자리에 V4.5 품질 태그가 표시됩니다</span></div>`:`<div class="field"><label>V4.5 품질 태그</label><select class="select" id="d-q45"><option value="1" ${s.qualityToggle!==false?'selected':''}>켜기</option><option value="0" ${s.qualityToggle===false?'selected':''}>끄기</option></select></div>`}</div>
     </div>
-    <div class="section"><div class="section-title">고정 프롬프트<span class="grow"></span><span class="help">모든 생성에 항상 붙는 값이야</span></div>
+    <div class="section"><div class="section-title">고정 프롬프트<span class="grow"></span><span class="help">이미지를 생성할 때마다 적용됩니다</span></div>
     <div class="field"><label>프롬프트 프리셋</label><div id="d-pp"></div></div>
     <div class="field"><label>고정 포지티브</label><textarea class="ta compact" id="a-pos">${escapeHtml(g.basePositive||'')}</textarea></div>
     <div class="field"><label>고정 네거티브</label><textarea class="ta compact" id="a-neg">${escapeHtml(g.baseNegative||'')}</textarea></div></div>
     <div class="section">
-    <details class="fold-d"><summary class="fold"><span class="tt"><b>고급 기본값</b><span id="d-adv-sum"></span></span><span class="grow"></span><span class="help">결과가 이상할 때만 열어</span></summary>
-    <div class="grid2" style="margin-top:12px"><div class="field"><label>가이던스</label><input class="input" id="d-scale" type="number" step="0.1" value="${s.scale}"></div><div class="field"><label>리스케일</label><input class="input" id="d-rescale" type="number" step="0.02" value="${s.guidanceRescale}"></div></div>
-    <div class="grid2" style="margin-top:12px"><div class="field"><label>샘플러</label><select class="select" id="d-sampler">${v35SamplerOptions(s.sampler)}</select></div><div class="field"><label>노이즈 스케줄</label><select class="select" id="d-noise">${v35NoiseOptions(s.noiseSchedule)}</select></div></div></details>
+    <details class="fold-d"><summary class="fold"><span class="tt"><b>고급 기본값</b><span id="d-adv-sum"></span></span><span class="grow"></span><span class="help">생성 결과를 조정하고 싶을 때 열어 보세요</span></summary>
+    <div class="grid2" style="margin-top:12px"><div class="field"><label>프롬프트 반영 강도</label><input class="input" id="d-scale" type="number" step="0.1" value="${s.scale}"></div><div class="field"><label>반영 강도 보정</label><input class="input" id="d-rescale" type="number" step="0.02" value="${s.guidanceRescale}"></div></div>
+    <div class="grid2" style="margin-top:12px"><div class="field"><label>이미지 생성 방식</label><select class="select" id="d-sampler">${v35SamplerOptions(s.sampler)}</select></div><div class="field"><label>노이즈 조절 방식</label><select class="select" id="d-noise">${v35NoiseOptions(s.noiseSchedule)}</select></div></div></details>
     </div>`;
 
         const save=()=>{
@@ -13557,7 +14014,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 
         const syncSummaries=()=>{
             const adv=h.querySelector('#d-adv-sum');
-            if(adv)adv.textContent=`가이던스 ${h.querySelector('#d-scale').value} · 리스케일 ${h.querySelector('#d-rescale').value} · ${h.querySelector('#d-sampler').value} · ${h.querySelector('#d-noise').value}`;
+            if(adv)adv.textContent=`반영 강도 ${h.querySelector('#d-scale').value} · 강도 보정 ${h.querySelector('#d-rescale').value} · ${h.querySelector('#d-sampler').selectedOptions[0].textContent} · ${h.querySelector('#d-noise').selectedOptions[0].textContent}`;
         };
 
         const syncSizeChips=()=>{
@@ -13587,41 +14044,77 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
 
         syncSizeChips();
         syncSummaries();
-        cspComicAttachDefaults(h);
-        bindV35PromptPresetBox(h);
+        cspComicAttachDefaults(h, g);
+        bindV35PromptPresetBox(h, g.promptPresets);
+    }
+
+    async function fillV35StorageStats(h, roomId) {
+        const size = h.querySelector('#st-size');
+        const current = () => size.isConnected && roomId === getRoomId();
+        // Let the browser paint the controls before decoding history or measuring storage.
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        if (!current()) return;
+        try {
+            const stats = getRoomGalleryStats();
+            h.querySelector('#st-images').textContent = stats.imageCount;
+            h.querySelector('#st-scenes').textContent = stats.sceneCount;
+            h.querySelector('#st-delete-info').textContent = `이 방에서 만든 ${stats.imageCount}장이 사라집니다. 복구할 수 없습니다.`;
+            const keys = [];
+            for (let index = 0; index < localStorage.length; index++) {
+                const key = localStorage.key(index);
+                if (key?.includes(CSP_PREFIX)) keys.push(key);
+            }
+            let total = 0;
+            let started = performance.now();
+            for (const key of keys) {
+                const value = localStorage.getItem(key);
+                if (value !== null) total += getStringSizeKb(key + value);
+                if (performance.now() - started >= 6) {
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    if (!current()) return;
+                    started = performance.now();
+                }
+            }
+            size.textContent = total;
+        } catch (err) {
+            if (current()) size.textContent = '확인 불가';
+            console.warn('[Crack Scene Painter] storage statistics unavailable:', err);
+        }
     }
 
     function renderV35Storage(h){
-        const st=getRoomGalleryStats(),rep=getCspStorageReport(),g=getGlobalSettings(),folderSupported=supportsImageFolder();h.innerHTML=`<h2 class="page-title">💾 저장</h2><div class="page-desc">갤러리 기록, 이미지 폴더, 브라우저 저장소를 관리해.</div>
+        const roomId = getRoomId();
+        const g=getGlobalSettings(),folderSupported=supportsImageFolder();h.innerHTML=`<h2 class="page-title">💾 저장</h2><div class="page-desc">갤러리 기록, 이미지 폴더, 브라우저 저장소를 관리합니다.</div>
 <div class="section" style="padding-top:0">
 <div class="section-title">🖼 이미지 기록<span class="grow"></span><button class="btn" id="st-gallery">갤러리 열기</button></div>
 <div class="grid3">
-<div class="stat"><span>이미지</span><b>${st.imageCount}<em>장</em></b></div>
-<div class="stat"><span>장면</span><b>${st.sceneCount}<em>개</em></b></div>
-<div class="stat"><span>설정 저장 용량</span><b>${rep.cspKB}<em>KB</em></b></div>
+<div class="stat"><span>이미지</span><b><span id="st-images">…</span><em>장</em></b></div>
+<div class="stat"><span>장면</span><b><span id="st-scenes">…</span><em>개</em></b></div>
+<div class="stat"><span>설정 저장 용량</span><b><span id="st-size">…</span><em>KB</em></b></div>
 </div>
-<div class="help">이미지 파일은 브라우저 DB에 따로 저장돼. 위 용량은 설정과 기록 텍스트만 센 값이야.</div>
+<div class="help">이미지 파일은 브라우저 저장소에 따로 저장됩니다. 위 용량은 설정과 기록 텍스트만 센 값입니다.</div>
 </div>
 <div class="section">
 <div class="section-title">📁 이미지 파일</div>
 ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동 폴더 저장</b><span class="help">생성 직후 선택 폴더에도 PNG 저장</span></div><select class="select" id="st-folder-on"><option value="1" ${g.folderSaveEnabled?'selected':''}>켜기</option><option value="0" ${!g.folderSaveEnabled?'selected':''}>끄기</option></select></div>
 <div class="folder-foot"><span class="status-line" id="st-folder-status">폴더 상태 확인 중…</span><span class="grow"></span><button class="btn" id="st-folder-pick">폴더 선택</button><button class="btn ghost" id="st-folder-clear">연결 해제</button></div>`
-    :'<div class="help">삽화와 레퍼런스는 이 브라우저에 저장돼. PNG 파일은 갤러리나 삽화의 다운로드 버튼으로 받을 수 있어.</div>'}
+    :'<div class="help">삽화와 레퍼런스는 이 브라우저에 저장됩니다. PNG 파일은 갤러리나 삽화의 다운로드 버튼으로 받을 수 있습니다.</div>'}
 </div>
 <div class="section">
-<div class="section-title">🧹 유지보수<span class="grow"></span><span class="help">평소에는 손댈 필요 없어</span></div>
+<div class="section-title">🧹 유지보수<span class="grow"></span><span class="help">평소에는 변경하지 않으셔도 됩니다</span></div>
 <div class="mlist">
-<div class="mrow"><div><b>기존 기록 압축</b><span class="help">오래된 기록을 다시 저장해 용량을 줄여</span></div><button class="btn tiny" id="st-compress">압축</button></div>
-<div class="mrow"><div><b>연결이 끊긴 이미지 정리</b><span class="help">기록에서 더 이상 참조하지 않는 이미지 데이터를 지워</span></div><button class="btn tiny" id="st-orphan">정리</button></div>
-<div class="mrow"><div><b>저장 방식 업데이트</b><span class="help">예전 버전에서 만든 기록을 최신 저장 형식으로 옮겨</span></div><button class="btn tiny" id="st-migrate">실행</button></div>
+<div class="mrow"><div><b>기존 기록 압축</b><span class="help">오래된 기록을 다시 저장해 용량을 줄입니다</span></div><button class="btn tiny" id="st-compress">압축</button></div>
+<div class="mrow"><div><b>연결이 끊긴 이미지 정리</b><span class="help">기록에서 더 이상 참조하지 않는 이미지 데이터를 삭제합니다</span></div><button class="btn tiny" id="st-orphan">정리</button></div>
+<div class="mrow"><div><b>저장 방식 업데이트</b><span class="help">예전 버전에서 만든 기록을 최신 저장 형식으로 옮깁니다</span></div><button class="btn tiny" id="st-migrate">실행</button></div>
 </div>
 </div>
 <div class="section">
 <div class="danger-zone">
 <div class="section-title" style="color:var(--danger)">⚠ 되돌릴 수 없는 작업</div>
-<div class="mlist"><div class="mrow"><div><b>현재 방 이미지 기록 삭제</b><span class="help">이 방에서 만든 ${st.imageCount}장이 사라져. 복구할 수 없어.</span></div><button class="btn tiny danger" id="st-clear">삭제</button></div></div>
+<div class="mlist"><div class="mrow"><div><b>현재 방 이미지 기록 삭제</b><span class="help" id="st-delete-info">이 방에서 만든 이미지 기록이 사라집니다. 복구할 수 없습니다.</span></div><button class="btn tiny danger" id="st-clear">삭제</button></div></div>
 </div>
 </div>`;
+        fillV35StorageStats(h, roomId);
         h.querySelector('#st-gallery').onclick=openV35Gallery;
         if (folderSupported) {
             h.querySelector('#st-folder-on').onchange=e=>{v35SaveGlobal({folderSaveEnabled:e.target.value==='1'})};
@@ -13629,20 +14122,20 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
             h.querySelector('#st-folder-pick').onclick=async()=>{try{const handle=await chooseImageDirectory();v35SaveGlobal({folderSaveEnabled:true});v35Toast(`폴더 연결: ${handle.name||'완료'}`,'success');renderV35Storage(h)}catch(err){v35Toast('폴더 선택 실패: '+(err?.message||err),'error',0)}};
             h.querySelector('#st-folder-clear').onclick=async()=>{if(!confirm('이미지 저장 폴더 연결을 해제할까요?'))return;await deleteStoredDirectoryHandle();v35SaveGlobal({folderSaveEnabled:false});renderV35Storage(h)};
         }
-        h.querySelector('#st-compress').onclick=()=>{const n=migrateLocalJsonStorageToCompressed();v35Toast(n?`기존 기록 ${n}개 압축 완료`:'이미 압축되어 있어.','success');renderV35Storage(h)};
+        h.querySelector('#st-compress').onclick=()=>{const n=migrateLocalJsonStorageToCompressed();v35Toast(n?`기존 기록 ${n}개 압축 완료`:'이미 압축되어 있습니다.','success');renderV35Storage(h)};
         h.querySelector('#st-orphan').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='정리 중…';try{const r=await garbageCollectStoredImages();v35Toast(r.removed?`연결이 끊긴 이미지 ${r.removed}개 정리`:`연결이 끊긴 이미지 없음 · ${r.kept}개 정상`,'success')}catch(err){v35Toast('정리 실패: '+(err?.message||err),'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#st-migrate').onclick=async()=>{try{await migrateSceneImagesToIndexedDb();v35Toast('이미지 저장소 마이그레이션 완료','success')}catch(err){v35Toast('마이그레이션 실패: '+(err?.message||err),'error',0)}};
-        h.querySelector('#st-clear').onclick=async()=>{if(confirm(`현재 방 이미지 기록 ${st.imageCount}장을 삭제할까요? 되돌릴 수 없어.`)){await clearRoomSceneRecords();v35Toast('현재 방 이미지 기록 삭제 완료','success');renderV35Storage(h)}}
+        h.querySelector('#st-clear').onclick=async()=>{if(getRoomId()!==roomId)return v35Toast('방이 바뀌었습니다. 설정을 다시 열어 주세요.','error');if(confirm(`현재 방 이미지 기록 ${getRoomGalleryStats().imageCount}장을 삭제할까요? 되돌릴 수 없습니다.`)){await clearRoomSceneRecords();v35Toast('현재 방 이미지 기록 삭제 완료','success');renderV35Storage(h)}}
     }
 
     function renderV35Advanced(h){
-        const g=getGlobalSettings(),usage=getGeminiUsageCostSummary();h.innerHTML=`<h2 class="page-title">🛠 고급</h2><div class="page-desc">지침, Danbooru 태그북, 원문/사용량. 정상 동작할 때는 건드리지 않아도 돼.</div><div class="section" style="padding-top:0"><div class="section-title">🎬 장면 디렉터 지침</div><textarea class="ta editor" id="a-gem">${escapeHtml(g.geminiInstruction||getDefaultGeminiInstructionV2())}</textarea></div><div class="section"><div class="section-title">🖼 렌더러 가이드</div><div class="field"><label>V5</label><textarea class="ta editor" id="a-v5">${escapeHtml(g.naiPromptGuideV5||getDefaultNaiPromptGuideV5())}</textarea></div><div class="field"><label>V4.5</label><textarea class="ta editor" id="a-v45">${escapeHtml(g.naiPromptGuideV45||getDefaultNaiPromptGuideV45())}</textarea></div></div><div class="section"><div class="section-title">👤 PC 지침</div><div class="field"><label>POV</label><textarea class="ta editor" id="a-pov">${escapeHtml(g.pcGeminiPovGuide||getDefaultPcGeminiPovGuideV2())}</textarea></div><div class="field"><label>화면 등장</label><textarea class="ta editor" id="a-vis">${escapeHtml(g.pcGeminiVisibleGuide||getDefaultPcGeminiVisibleGuideV2())}</textarea></div><div class="field"><label>Auto</label><textarea class="ta editor" id="a-auto">${escapeHtml(g.pcGeminiAutoGuide||getDefaultPcGeminiAutoGuideV2())}</textarea></div></div><div class="section"><div class="section-title">🏷 Danbooru 태그북</div><div class="status-line" id="a-tag-status">상태 확인 중…</div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" id="a-tag-download">다운로드 / 업데이트</button><button class="btn" id="a-tag-refresh">상태 새로고침</button><button class="btn danger" id="a-tag-clear">캐시 삭제</button></div><div class="field" style="margin-top:12px"><label>검색</label><div style="display:flex;gap:6px"><input class="input" id="a-tag-q" placeholder="blue eyes / 파란 눈"><button class="btn" id="a-tag-run">검색</button></div><div id="a-tag-result" class="help"></div></div></div><div class="section"><div class="section-title">📊 Gemini 사용량</div><div class="usage-table"><span class="head">모델</span><span class="head">요청</span><span class="head">입력</span><span class="head">출력</span>${usage.rows.length?usage.rows.map(r=>`<span>${escapeHtml(r.model)}</span><span>${formatGeminiUsageInt(r.count)}</span><span>${formatGeminiUsageInt(r.input)}</span><span>${formatGeminiUsageInt(r.output)}</span>`).join(''):'<span class="help">기록 없음</span>'}</div><div style="display:flex;gap:6px;margin-top:12px"><span class="help">총 요청 ${formatGeminiUsageInt(usage.usage.requestCount)} · 추정 ${formatGeminiUsageUsd(usage.totalCost)}</span><div class="grow"></div><button class="btn danger" id="a-usage-reset">사용량 초기화</button></div></div>`;
+        const g=getGlobalSettings(),usage=getGeminiUsageCostSummary();h.innerHTML=`<h2 class="page-title">🛠 고급</h2><div class="page-desc">지침, 단부루 태그북, 원문/사용량. 정상적으로 작동하면 변경하지 않으셔도 됩니다.</div><div class="section" style="padding-top:0"><div class="section-title">🎬 장면 디렉터 지침</div><textarea class="ta editor" id="a-gem">${escapeHtml(g.geminiInstruction||getDefaultGeminiInstructionV2())}</textarea></div><div class="section"><div class="section-title">🖼 렌더러 가이드</div><div class="field"><label>V5</label><textarea class="ta editor" id="a-v5">${escapeHtml(g.naiPromptGuideV5||getDefaultNaiPromptGuideV5())}</textarea></div><div class="field"><label>V4.5</label><textarea class="ta editor" id="a-v45">${escapeHtml(g.naiPromptGuideV45||getDefaultNaiPromptGuideV45())}</textarea></div></div><div class="section"><div class="section-title">👤 주인공 지침</div><div class="field"><label>1인칭 시점</label><textarea class="ta editor" id="a-pov">${escapeHtml(g.pcGeminiPovGuide||getDefaultPcGeminiPovGuideV2())}</textarea></div><div class="field"><label>화면 등장</label><textarea class="ta editor" id="a-vis">${escapeHtml(g.pcGeminiVisibleGuide||getDefaultPcGeminiVisibleGuideV2())}</textarea></div><div class="field"><label>자동</label><textarea class="ta editor" id="a-auto">${escapeHtml(g.pcGeminiAutoGuide||getDefaultPcGeminiAutoGuideV2())}</textarea></div></div><div class="section"><div class="section-title">🏷 단부루 태그북</div><div class="status-line" id="a-tag-status">상태 확인 중…</div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" id="a-tag-download">다운로드 / 업데이트</button><button class="btn" id="a-tag-refresh">상태 새로고침</button><button class="btn danger" id="a-tag-clear">캐시 삭제</button></div><div class="field" style="margin-top:12px"><label>검색</label><div style="display:flex;gap:6px"><input class="input" id="a-tag-q" placeholder="blue eyes / 파란 눈"><button class="btn" id="a-tag-run">검색</button></div><div id="a-tag-result" class="help"></div></div></div><div class="section"><div class="section-title">📊 Gemini 사용량</div><div class="usage-table"><span class="head">모델</span><span class="head">요청</span><span class="head">입력</span><span class="head">출력</span>${usage.rows.length?usage.rows.map(r=>`<span>${escapeHtml(r.model)}</span><span>${formatGeminiUsageInt(r.count)}</span><span>${formatGeminiUsageInt(r.input)}</span><span>${formatGeminiUsageInt(r.output)}</span>`).join(''):'<span class="help">기록 없음</span>'}</div><div style="display:flex;gap:6px;margin-top:12px"><span class="help">총 요청 ${formatGeminiUsageInt(usage.usage.requestCount)} · 추정 ${formatGeminiUsageUsd(usage.totalCost)}</span><div class="grow"></div><button class="btn danger" id="a-usage-reset">사용량 초기화</button></div></div>`;
         let timer=0;const save=()=>{clearTimeout(timer);timer=setTimeout(()=>v35SaveGlobal({geminiInstruction:h.querySelector('#a-gem').value,naiPromptGuideV5:h.querySelector('#a-v5').value,naiPromptGuideV45:h.querySelector('#a-v45').value,pcGeminiPovGuide:h.querySelector('#a-pov').value,pcGeminiVisibleGuide:h.querySelector('#a-vis').value,pcGeminiAutoGuide:h.querySelector('#a-auto').value}),350)};h.querySelectorAll('textarea').forEach(x=>x.addEventListener('input',save));
         const status=h.querySelector('#a-tag-status');const refresh=async()=>{try{const c=await getDanbooruTagbookCache();status.innerHTML=buildDanbooruTagbookStatusHtml(c)}catch(err){status.textContent='상태 확인 실패 · '+(err?.message||err)}};refresh();h.querySelector('#a-tag-refresh').onclick=refresh;
-        h.querySelector('#a-tag-download').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='다운로드 중…';try{const c=await downloadDanbooruTagbookFromUrls({csvUrl:g.danbooruTagbookCsvUrl,taxonomyUrl:g.danbooruTagbookTaxonomyUrl,repoUrl:g.danbooruTagbookRepoUrl});danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();v35Toast(`태그북 저장 완료 · ${c.tagCount||0} tags`,'success');await refresh()}catch(err){v35Toast('태그북 다운로드 실패: '+(err?.message||err),'error',0)}finally{b.disabled=false;b.textContent=old}};
+        h.querySelector('#a-tag-download').onclick=async e=>{const b=e.currentTarget,old=b.textContent;b.disabled=true;b.textContent='다운로드 중…';try{const c=await downloadDanbooruTagbookFromUrls({csvUrl:g.danbooruTagbookCsvUrl,taxonomyUrl:g.danbooruTagbookTaxonomyUrl,repoUrl:g.danbooruTagbookRepoUrl});danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();v35Toast(`태그북 저장 완료 · 태그 ${c.tagCount||0}개`,'success');await refresh()}catch(err){v35Toast('태그북 다운로드 실패: '+(err?.message||err),'error',0)}finally{b.disabled=false;b.textContent=old}};
         h.querySelector('#a-tag-clear').onclick=async()=>{if(!confirm('로컬 Danbooru Tagbook 캐시를 삭제할까요?'))return;await deleteDanbooruTagbookCache();danbooruParsedTagbookCache=null;clearDanbooruSearchResultCache();await refresh()};
-        const run=async()=>{const q=h.querySelector('#a-tag-q').value.trim(),out=h.querySelector('#a-tag-result');if(!q){out.textContent='검색어를 입력해.';return}out.textContent='검색 중…';try{const r=await searchDanbooruTagbook(q,20),rows=r.rows||[];out.innerHTML=rows.length?rows.map((x,i)=>`<div class="tag-result"><code>${escapeHtml(x.tag||x.name||'')}</code><span>${escapeHtml(x.ko||x.translation||x.wiki||'')}</span><button class="btn tiny" data-atag="${i}">복사</button></div>`).join(''):'결과 없음';out.querySelectorAll('[data-atag]').forEach(b=>b.onclick=async()=>{const x=rows[Number(b.dataset.atag)],tag=String(x?.tag||x?.name||'');await copyTextToClipboard(tag);v35Toast(`태그 복사: ${tag}`,'success')})}catch(err){out.textContent='검색 실패 · '+(err?.message||err)}};h.querySelector('#a-tag-run').onclick=run;h.querySelector('#a-tag-q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run()}};
-        cspComicAttachAdvanced(h);
+        const run=async()=>{const q=h.querySelector('#a-tag-q').value.trim(),out=h.querySelector('#a-tag-result');if(!q){out.textContent='검색어를 입력하세요.';return}out.textContent='검색 중…';try{const r=await searchDanbooruTagbook(q,20),rows=r.rows||[];out.innerHTML=rows.length?rows.map((x,i)=>`<div class="tag-result"><code>${escapeHtml(x.tag||x.name||'')}</code><span>${escapeHtml(x.ko||x.translation||x.wiki||'')}</span><button class="btn tiny" data-atag="${i}">복사</button></div>`).join(''):'결과 없음';out.querySelectorAll('[data-atag]').forEach(b=>b.onclick=async()=>{const x=rows[Number(b.dataset.atag)],tag=String(x?.tag||x?.name||'');await copyTextToClipboard(tag);v35Toast(`태그 복사: ${tag}`,'success')})}catch(err){out.textContent='검색 실패 · '+(err?.message||err)}};h.querySelector('#a-tag-run').onclick=run;h.querySelector('#a-tag-q').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run()}};
+        cspComicAttachAdvanced(h, g);
         h.querySelector('#a-usage-reset').onclick=()=>{if(!confirm('Gemini 사용량 통계를 초기화할까요?'))return;resetGeminiUsage();renderV35Advanced(h)}
     }
 
@@ -13737,7 +14230,6 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         try {
             const record=getSceneRecords()[messageKey];
             if(!record)throw new Error('리롤할 이미지 기록을 찾지 못했어요.');
-            if(isSceneHistoryFull(record))throw new Error(`기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 이미지 하나를 삭제해줘.`);
             const selected=cspComicClone(record);
             normalizeSceneRecordHistory(selected,messageKey);
             if(index!==null)selected.currentIndex=Math.max(0,Math.min(Number(index)||0,selected.history.length-1));
@@ -13745,7 +14237,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
             showToast('🎲 저장된 프롬프트로 빠른 리롤 중…');
             const source=await resolveGeneratedPromptSnapshot(selected,getRoomSettings());
             const prompt=source.promptState;
-            if(!String(prompt?.basePrompt||prompt?.finalPrompt||'').trim())throw new Error('저장된 프롬프트가 비어 있어요. 이미지 설정에서 프롬프트를 확인해줘.');
+            if(!String(prompt?.basePrompt||prompt?.finalPrompt||'').trim())throw new Error('저장된 프롬프트가 비어 있어요. 이미지 설정에서 프롬프트를 확인해 주세요.');
             const plan=cspComicClone(source.plan||selected.plan||{});
             const settings={...getDefaultGlobalSettings().naiSettings,...getGlobalSettings().naiSettings,...(source.naiSettings||selected.naiSettings||{})};
             settings.seed=cspFreshRerollSeed(settings.seed);
@@ -13758,7 +14250,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
             const current=getSceneRecords()[messageKey];
             if(!current)throw new Error('생성 중 원래 이미지 기록이 삭제됐어요.');
             const currentBox=box?.isConnected?box:document.querySelector(`.csp-generated-scene-image[data-message-key="${CSS.escape(messageKey)}"]`);
-            await commitGeneratedImageReroll({messageKey,record:current,imageUrl,plan,promptState:prompt,settings,box:currentBox,mode:'nai'});
+            await commitGeneratedImageReroll({messageKey,record:current,imageUrl,plan,promptState:prompt,settings,placementSource:getCurrentHistoryItem(selected),box:currentBox,mode:'nai'});
             if(cspComicSession?.roomId===roomId&&cspComicSession.messageKey===messageKey){cspComicSession.imageSrc=imageUrl;cspComicSession.comicQuotaCheckedAt=0;cspComicRefreshQuota(cspComicSession,{force:true});if(!cspComicSession.busy)cspComicRender(cspComicSession);}
             showToast('🔄 리롤 완료');
             return {imageUrl,seed:settings.seed,plan,settings};
@@ -13843,9 +14335,9 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         return rows;
     }
     function cspComicTargetValid(s) {
-        if (getRoomId() !== s.roomId) throw new Error('대화방이 바뀌었어요. 이 방의 메시지에서 다시 열어줘.');
+        if (getRoomId() !== s.roomId) throw new Error('대화방이 바뀌었어요. 이 방의 메시지에서 다시 열어 주세요.');
         if (!s.markdown?.isConnected || getMessageKey(s.markdown) !== s.messageKey || cleanMarkdownText(s.markdown) !== s.targetText) {
-            throw new Error('대상 답변이 수정되었거나 화면에서 사라졌어요. 메시지의 말풍선 버튼으로 다시 열어줘.');
+            throw new Error('대상 답변이 수정되었거나 화면에서 사라졌어요. 메시지의 말풍선 버튼으로 다시 열어 주세요.');
         }
     }
     function makeMessageComicButton(markdown, knownKey = '') {
@@ -13874,7 +14366,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
     function cspComicValidate(plan, input) {
         const errors = [];
         const fail = message => errors.push(message);
-        if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('ComicPlan JSON 객체가 필요해요.');
+        if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('만화 콘티 원본을 JSON 형식으로 입력해 주세요.');
         if (plan.schema!=='csp.comic-plan' || plan.version!==1 || plan.outputKind!=='comic') fail('schema/version/outputKind가 만화 계약과 달라요.');
         if (plan.targetMessageId!==input.targetMessageId) fail('대상 메시지 ID가 달라요.');
         if (!['ready','needs_input'].includes(plan.status)) fail('status가 없어요.');
@@ -13886,7 +14378,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         if (input.options.layout!=='auto' && plan.page?.layout!==input.options.layout) fail('지정한 레이아웃과 달라요.');
         if (!['none','pov','visible'].includes(plan.resolvedPcMode)) fail('PC 표시 정책이 없어요.');
         if (input.options.pcPolicy==='pov' && plan.resolvedPcMode==='visible') fail('POV에서 PC 전신을 표시할 수 없어요.');
-        if (input.options.pcPolicy==='none' && plan.resolvedPcMode!=='none') fail('PC 비등장 설정과 달라요.');
+        if (input.options.pcPolicy==='none' && plan.resolvedPcMode!=='none') fail('주인공을 표시하지 않는 설정과 달라요.');
         const registry = new Map(input.registry.map(c=>[c.characterId,c]));
         if (plan.resolvedPcMode==='visible' && !registry.get('pc')?.visualIdentity) fail('PC 등록 외형이 없어요.');
         const refs = new Map(input.targetParagraphs.map(p=>[p.ref,p.text]));
@@ -13920,7 +14412,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
                 if(!['speech','thought','narration','sfx'].includes(t.kind)) fail('텍스트 종류 오류');
                 if(!t.sourceText || !refs.get(t.sourceRef)?.includes(t.sourceText)) fail(`${p.id}: 대사 원문을 찾을 수 없어요.`);
                 if(typeof t.renderText!=='string'||!t.renderText.trim()) fail(`${p.id}: 출력 대사가 비어 있어요.`);
-                if(['speech','thought'].includes(t.kind) && !registry.has(t.speakerId)) fail(`${p.id}: 화자를 확인해줘.`);
+                if(['speech','thought'].includes(t.kind) && !registry.has(t.speakerId)) fail(`${p.id}: 화자를 확인해 주세요.`);
                 if(t.speakerVisibility==='on_panel' && !castIds.has(t.speakerId)) fail(`${p.id}: 화자가 컷에 없어요.`);
                 if(!['on_panel','off_panel','not_applicable'].includes(t.speakerVisibility)) fail(`${p.id}: 화자 표시 오류`);
                 if(!['top_left','top_center','top_right','side_left','side_right','bottom_left','bottom_center','bottom_right'].includes(t.placement)) fail(`${p.id}: 말풍선 위치 오류`);
@@ -13945,7 +14437,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
     function cspComicCompile(s) {
         const p = s.plan;
         cspComicValidate(p,s.input);
-        if(p.status!=='ready') throw new Error((p.warnings||[]).map(w=>w.messageKo).join('\n')||'콘티에 확인이 필요한 내용이 있어요. 연출 요청을 보완하고 다시 만들어줘.');
+        if(p.status!=='ready') throw new Error((p.warnings||[]).map(w=>w.messageKo).join('\n')||'콘티에 확인이 필요한 내용이 있어요. 연출 요청을 보완하고 다시 만들어 주세요.');
         const registry = new Map(s.registry.map(c=>[c.characterId,c]));
         const usedIds = [...new Set(p.panels.flatMap(x=>x.cast.map(c=>c.characterId)))];
         const label = id => id==='pc' && p.resolvedPcMode!=='visible' ? 'the off-screen viewpoint character' : `character ${usedIds.indexOf(id)+1}`;
@@ -13971,7 +14463,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         if(!textEnabled) parts.push('No speech balloons, captions or written text.');
         const textTail=texts.map(t=>t.renderText).join('\n\n');
         const limit=s.generation.model===NAI_V5_CURATED_MODEL?374:750;
-        if(textTail.length>limit) throw new Error(`이미지 속 문구가 ${textTail.length}자예요. ${limit}자 이하로 줄여줘.`);
+        if(textTail.length>limit) throw new Error(`이미지 속 문구가 ${textTail.length}자예요. ${limit}자 이하로 줄여 주세요.`);
         const basePrompt=parts.filter(Boolean).join('\n\n')+(textEnabled?'\n\nText: '+textTail:'');
         const baseNegative=cspComicStripConflicts(s.fixedNegative,textEnabled);
         const charPrompts=usedIds.map((id,i)=>{
@@ -14015,7 +14507,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
             try {
                 const parsed=extractJsonLoose(rawText);
                 if(parsed?.status==='needs_input') {
-                    const err=new Error((parsed.warnings||[]).map(w=>w.messageKo).filter(Boolean).join('\n')||'원문의 화자나 사건을 확인할 수 없어요. 연출 요청을 보완해줘.');
+                    const err=new Error((parsed.warnings||[]).map(w=>w.messageKo).filter(Boolean).join('\n')||'원문의 화자나 사건을 확인할 수 없어요. 연출 요청을 보완해 주세요.');
                     err.comicNeedsInput=true;throw err;
                 }
                 const plan=cspComicValidate(parsed,input);
@@ -14025,27 +14517,25 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
                     if(selectedId&&!cspComicEqual(plan.page,s.plan.page)) throw new Error('선택 컷 수정에서 페이지 설정이 변경됐어요.');
                 }
                 delete input.previousPlan;
-                s.plan=plan;s.input=input;s.promptOverride=null;s.needsReplan=false;s.tab='story';s.comicView='board';s.notice='콘티가 준비됐어. 컷과 대사를 확인하고 만화 1장을 생성해줘.';
+                s.plan=plan;s.input=input;s.promptOverride=null;s.needsReplan=false;s.tab='story';s.comicView='board';s.notice='콘티가 준비되었습니다. 컷과 대사를 확인하고 만화 1장을 생성해 주세요.';
                 return;
             } catch(err) {lastError=err;if(attempt===1||err.comicNeedsInput) throw err;}
         }
     }
     async function cspComicGenerate(s, reroll=false) {
-        if(s.needsReplan) throw new Error('컷 수·배치·언어 설정이 바뀌었어요. 콘티를 다시 만들어줘.');
-        if(!isNaiV5Model(s.generation.model)) throw new Error('만화 모드는 NAI V5를 선택해줘.');
+        if(s.needsReplan) throw new Error('컷 수·배치·언어 설정이 바뀌었어요. 콘티를 다시 만들어 주세요.');
+        if(!isNaiV5Model(s.generation.model)) throw new Error('만화 모드는 NAI V5를 선택해 주세요.');
         if(!s.restoredOnly) cspComicTargetValid(s);
         if(s.roomId!==getRoomId()) throw new Error('대화방이 바뀌었어요.');
-        const existing=getSceneRecords()[s.messageKey];
-        if(existing&&isSceneHistoryFull(existing)) throw new Error(`기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 이미지 하나를 삭제해줘.`);
         cspComicValidate(s.plan,s.input);
         if(s.plan.status!=='ready') throw new Error('콘티에 확인이 필요한 내용이 있어요.');
         const ps=s.promptOverride?cspComicClone(s.promptOverride):cspComicCompile(s);
-        if(!ps.basePrompt.trim()) throw new Error('Base Prompt가 비어 있어요.');
+        if(!ps.basePrompt.trim()) throw new Error('공통 프롬프트가 비어 있어요.');
         const tail=ps.basePrompt.split(/\n\nText: /).slice(1).join('\n\nText: ');
-        if(tail.length>(s.generation.model===NAI_V5_CURATED_MODEL?374:750)) throw new Error('이미지 속 텍스트 길이 한도를 초과했어요. 대사를 줄여줘.');
+        if(tail.length>(s.generation.model===NAI_V5_CURATED_MODEL?374:750)) throw new Error('이미지 속 텍스트 길이 한도를 초과했어요. 대사를 줄여 주세요.');
         const settings={...s.generation,outputKind:'comic',useCoords:false,ucPreset:1,ucPresetV5:1};
-        if(![settings.width,settings.height].every(n=>Number.isInteger(n)&&n>=64&&n<=4096&&n%64===0)) throw new Error('가로·세로는 64~4096 사이의 64 배수로 입력해줘.');
-        if(!Number.isFinite(settings.scale)||settings.scale<0||settings.scale>10||!Number.isInteger(settings.steps)||settings.steps<1||settings.steps>50) throw new Error('Steps와 CFG 설정을 확인해줘.');
+        if(![settings.width,settings.height].every(n=>Number.isInteger(n)&&n>=64&&n<=4096&&n%64===0)) throw new Error('가로·세로는 64~4096 사이의 64 배수로 입력해 주세요.');
+        if(!Number.isFinite(settings.scale)||settings.scale<0||settings.scale>10||!Number.isInteger(settings.steps)||settings.steps<1||settings.steps>50) throw new Error('생성 단계 수와 프롬프트 반영 강도를 확인해 주세요.');
         if(reroll)settings.seed=cspFreshRerollSeed(settings.seed);
         else if(settings.seed==='') settings.seed=Math.floor(Math.random()*4294967295);
         const storedPlan=cspComicStoredPlan(s);
@@ -14061,7 +14551,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
             await commitGeneratedImageReroll({messageKey:s.messageKey,record,imageUrl,plan:storedPlan,promptState:ps,settings,box,mode:'nai'});
             if(!box?.isConnected && s.markdown?.isConnected) await reapplySavedScene(s.markdown,null,null,s.messageKey);
         } else {
-            if(!s.markdown?.isConnected) throw new Error('삽입할 메시지를 찾을 수 없어요. 캔버스에서 결과를 저장해줘.');
+            if(!s.markdown?.isConnected) throw new Error('삽입할 메시지를 찾을 수 없어요. 캔버스에서 결과를 저장해 주세요.');
             await insertFinalSceneImage({markdown:s.markdown,imageUrl,plan:storedPlan,mode:'nai',...ps,naiSettings:settings});
         }
         s.comicView='result';s.notice='만화 생성과 저장이 끝났어요.';
@@ -14103,7 +14593,7 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
                 promptOverride:source?.basePrompt?cspComicSnapshot(source):null,needsReplan:false,imageSrc,restoredOnly:!markdown,
                 insertAfterParagraph:source?.plan?.insertAfterParagraph??Math.max(0,(markdown?getInsertableContentBlocks(markdown).length:1)-1)};
             if(editor?.targetText && markdown && editor.targetText!==targetText) {
-                s.needsReplan=true;s.locked.clear();s.notice='저장 이후 원문이 바뀌었어. 콘티를 다시 만들어줘.';
+                s.needsReplan=true;s.locked.clear();s.notice='저장 이후 원문이 바뀌었습니다. 콘티를 다시 만들어 주세요.';
             }
         }
         cspComicSession=s;cspComicDrafts.set(`${roomId}:${key}`,s);
@@ -14161,9 +14651,9 @@ const noiseOpts=v35NoiseOptions;
 const quotaHtml=cspComicQuotaHtml;
 function statusOf(s,m){
   if(s.busy)return{tone:'busy',text:s.notice||'처리 중…'};
-  if(s.needsReplan)return{tone:'warn',text:'● 옵션이 바뀌었어 · 콘티를 다시 만들어줘'};
-  if(s.error)return{tone:'err',text:m?'● 위 메시지를 확인해줘':'● 캔버스 아래 메시지를 확인해줘'};
-  if(s.restoredOnly)return{tone:'',text:'기록에서 열었어 · 콘티 분석은 할 수 없어'};
+  if(s.needsReplan)return{tone:'warn',text:'● 옵션이 바뀌었습니다 · 콘티를 다시 만들어 주세요'};
+  if(s.error)return{tone:'err',text:m?'● 위 메시지를 확인해 주세요':'● 캔버스 아래 메시지를 확인해 주세요'};
+  if(s.restoredOnly)return{tone:'',text:'기록에서 열었습니다 · 콘티 분석은 할 수 없습니다'};
   if(s.notice)return{tone:'',text:s.notice};
   if(s.promptOverride)return{tone:'accent',text:'● 프롬프트 직접 수정됨'};
   return{tone:'',text:''};
@@ -14188,13 +14678,13 @@ function boardHtml(s){
 }
 function ghostHtml(s,m){
   const o=s.options,lay=o.layout!=='auto'?o.layout:({1:'single',2:'vertical2',3:'vertical3',4:'grid4'}[o.panelCount]||'vertical3'),g=s.generation;
-  return `<div class="board ghost ${lay}" style="--iw:${g.width};--ih:${g.height}" aria-hidden="true">${Array.from({length:LAYOUTS[lay]},(_,i)=>`<span class="cell"><span class="cell-head"><b class="cell-no">${i+1}</b></span></span>`).join('')}</div><div class="ghost-note"><b>대화에서 한 페이지로</b><span>${m?'아래 콘티 탭에서':'오른쪽에서'} 컷 수와 연출을 정하고 ‘콘티 만들기’를 눌러줘.</span><small>${o.layout==='auto'&&o.panelCount==='auto'?'자동이면 보통 2~4컷으로 나눠':'고른 배치의 모양이야'}</small></div>`;
+  return `<div class="board ghost ${lay}" style="--iw:${g.width};--ih:${g.height}" aria-hidden="true">${Array.from({length:LAYOUTS[lay]},(_,i)=>`<span class="cell"><span class="cell-head"><b class="cell-no">${i+1}</b></span></span>`).join('')}</div><div class="ghost-note"><b>대화에서 한 페이지로</b><span>${m?'아래 콘티 탭에서':'오른쪽에서'} 컷 수와 연출을 정하고 ‘콘티 만들기’를 눌러 주세요.</span><small>${o.layout==='auto'&&o.panelCount==='auto'?'자동으로 설정하면 보통 2~4컷으로 나뉩니다':'고른 배치의 모양입니다'}</small></div>`;
 }
 function canvasHtml(s,m){
   const hasImg=!!s.imageSrc,view=hasImg&&s.comicView!=='board'?'result':'board';
   const seg=hasImg?`<div class="viewseg" role="group" aria-label="캔버스 보기"><button type="button" data-cc-view="result" class="${view==='result'?'on':''}" aria-pressed="${view==='result'}">결과</button><button type="button" data-cc-view="board" class="${view==='board'?'on':''}" aria-pressed="${view==='board'}">콘티</button></div>`:'';
   const inner=view==='result'?`<div class="canvas"><img class="result-img" alt="생성된 만화"><div class="canvas-tools"><button type="button" class="iconbtn glass" id="cc-download" title="PNG로 저장" aria-label="PNG로 저장">↓</button></div></div>`:s.plan?`<div class="canvas">${boardHtml(s)}</div>`:`<div class="canvas">${ghostHtml(s,m)}</div>`;
-  const loading=s.busy?`<div class="loading" role="status"><div class="loading-card"><div class="spinner"></div><strong>${esc(s.notice)}</strong><small>아래 ‘작업 취소’로 멈출 수 있어</small></div></div>`:'';
+  const loading=s.busy?`<div class="loading" role="status"><div class="loading-card"><div class="spinner"></div><strong>${esc(s.notice)}</strong><small>아래 ‘작업 취소’를 누르면 중단할 수 있습니다</small></div></div>`:'';
   const err=s.error&&!m?`<div class="canvas-error" role="alert">${esc(s.error)}</div>`:'';
   return `<div class="canvas-wrap ${seg?'has-seg':''}">${seg}<div class="canvas-stage">${inner}</div>${loading}${err}</div>`;
 }
@@ -14203,67 +14693,67 @@ function canvasHtml(s,m){
 function optionsHtml(s){
   const o=s.options;
   const fields=`<div class="grid2"><div class="field"><label for="cc-count">컷 수</label>${sel('cc-count',o.panelCount,{auto:'자동',1:'1컷',2:'2컷',3:'3컷',4:'4컷'})}</div><div class="field"><label for="cc-layout">배치</label>${sel('cc-layout',o.layout,LAYOUT_LABELS)}</div><div class="field"><label for="cc-language">만화 언어</label>${sel('cc-language',o.dialogueLanguage||'original',CSP_COMIC_LANGUAGES)}</div><div class="field"><label for="cc-direction">읽는 방향</label>${sel('cc-direction',o.readingDirection,{ltr:'왼쪽부터',rtl:'오른쪽부터'})}</div></div><div class="field"><label for="cc-request">연출 요청 <span class="opt">선택</span></label><textarea class="ta compact" id="cc-request" rows="3" placeholder="예: 첫 컷은 두 사람, 마지막 컷은 손에 초점. 속마음은 생략.">${esc(o.directionRequest)}</textarea></div>`;
-  if(!s.plan)return `<section class="blk"><div class="blk-title">연출 옵션</div>${fields}<p class="help">콘티 만들기는 분석 API를 1번 써. 이미지 생성은 따로야.</p></section>`;
+  if(!s.plan)return `<section class="blk"><div class="blk-title">연출 옵션</div>${fields}<p class="help">콘티를 만들 때 분석 API를 한 번 호출합니다. 이미지는 따로 생성합니다.</p></section>`;
   const sum=[o.panelCount==='auto'?'컷 수 자동':o.panelCount+'컷',o.layout==='auto'?'배치 자동':LAYOUT_LABELS[o.layout],o.readingDirection==='rtl'?'오른쪽부터':'왼쪽부터'].join(' · ');
-  return `<details class="fold optfold" ${s.comicOptOpen?'open':''}><summary class="slotline"><b>연출 옵션</b><span class="optsum">${esc(sum)}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody">${fields}<p class="help">바꾸면 콘티를 다시 만들어야 생성할 수 있어.</p></div></details>`;
+  return `<details class="fold optfold" ${s.comicOptOpen?'open':''}><summary class="slotline"><b>연출 옵션</b><span class="optsum">${esc(sum)}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody">${fields}<p class="help">바꾸면 콘티를 다시 만들어야 생성할 수 있습니다.</p></div></details>`;
 }
 function guideHtml(){
-  return `<section class="blk"><div class="blk-title">이렇게 진행돼</div><ol class="steps"><li><b>연출 정하기</b><span>컷 수와 배치는 자동으로 둬도 돼.</span></li><li><b>콘티 만들기</b><span>이 답변을 읽고 컷 · 구도 · 대사를 짜.</span></li><li><b>확인하고 생성</b><span>컷마다 고치거나 고정한 뒤 만화 1장을 만들어.</span></li></ol></section>`;
+  return `<section class="blk"><div class="blk-title">만화 생성 순서</div><ol class="steps"><li><b>연출 정하기</b><span>컷 수와 배치는 자동으로 둬도 됩니다.</span></li><li><b>콘티 만들기</b><span>답변을 읽고 컷 구성과 구도, 대사를 정합니다.</span></li><li><b>확인하고 생성</b><span>각 컷을 수정하거나 고정한 뒤 만화 한 장을 생성하세요.</span></li></ol></section>`;
 }
 function planHeadHtml(s){
   const p=s.plan,ready=p.status==='ready',len=textLength(s),limit=textLimit(s),r=len/limit;
   const cont=p.page.continuityKo||[];
   const warns=(p.warnings||[]).map(w=>{const i=p.panels.findIndex(x=>x.id===w.panelId);return `<div class="notebox warn">${i>=0?`<button type="button" class="linkbtn" data-cc-panel="${i}">${i+1}컷</button> `:''}${esc(w.messageKo)}</div>`}).join('');
-  return `<section class="blk planhead"><div class="ph-row"><h3 title="${esc(p.titleKo)}">${esc(p.titleKo)}</h3><span class="badge ${ready&&!s.needsReplan?'ok':'warnb'}">${s.needsReplan?'다시 만들어야 함':ready?'생성 준비됨':'확인 필요'}</span></div><div data-cc-gauge class="gauge ${r>1?'over':r>.85?'near':''}" title="이미지에 들어갈 문구 글자 수. 넘으면 생성이 막혀."><span>이미지 속 문구</span><span class="gtrack"><i style="width:${Math.min(100,r*100).toFixed(1)}%"></i></span><b>${len} / ${limit}자</b></div>${cont.length?`<details class="fold"><summary class="slotline">컷끼리 유지할 것 <span class="badge">${cont.length}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><ul class="contlist">${cont.map(c=>`<li>${esc(nameIds(s,c))}</li>`).join('')}</ul></div></details>`:''}${warns}</section>`;
+  return `<section class="blk planhead"><div class="ph-row"><h3 title="${esc(p.titleKo)}">${esc(p.titleKo)}</h3><span class="badge ${ready&&!s.needsReplan?'ok':'warnb'}">${s.needsReplan?'다시 만들어야 함':ready?'생성 준비됨':'확인 필요'}</span></div><div data-cc-gauge class="gauge ${r>1?'over':r>.85?'near':''}" title="이미지에 들어갈 문구의 글자 수입니다. 한도를 넘으면 생성할 수 없습니다."><span>이미지 속 문구</span><span class="gtrack"><i style="width:${Math.min(100,r*100).toFixed(1)}%"></i></span><b>${len} / ${limit}자</b></div>${cont.length?`<details class="fold"><summary class="slotline">컷끼리 유지할 것 <span class="badge">${cont.length}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><ul class="contlist">${cont.map(c=>`<li>${esc(nameIds(s,c))}</li>`).join('')}</ul></div></details>`:''}${warns}</section>`;
 }
 function panelCardHtml(s,p,i,m){
   const locked=s.locked.has(p.id),on=s.comicSel===i;
-  const lines=p.texts.length?p.texts.map((t,j)=>`<div class="tline"><div class="tl-head"><span class="kind ${t.kind}">${KIND[t.kind]}</span>${t.speakerId?`<span class="who">${esc(nameOf(s,t.speakerId))}</span>`:(t.kind==='speech'||t.kind==='thought')?'<span class="who">화자 없음</span>':''}${t.speakerVisibility==='off_panel'?'<span class="badge">화면 밖</span>':''}</div><textarea class="ta line" data-text="${i}:${j}" rows="2" aria-label="${i+1}컷 ${KIND[t.kind]}">${esc(t.renderText)}</textarea><div class="src">원문 · ${esc(t.sourceText)}</div></div>`).join(''):'<div class="slotline is-static">대사 없음 · 그림으로만 보여줘</div>';
-  const cast=p.cast.map((c,j)=>`<div class="castblk"><div class="cb-head"><span class="avatar">${esc(nameOf(s,c.characterId).slice(0,1))}</span><b>${esc(nameOf(s,c.characterId))}</b><span class="badge">${POS[c.position]||esc(c.position)}</span><span class="badge ${c.actingBasis==='explicit'?'accent':''}">${ACT[c.actingBasis]||esc(c.actingBasis)}</span></div><div class="field"><label>자세 · 표정 <span class="opt">NAI 영어</span></label><textarea class="ta compact mono" data-pose="${i}:${j}" rows="2" spellcheck="false">${esc(c.poseEn)}</textarea></div><div class="grid2 ${m?'stack':''}"><div class="field"><label>이 컷의 의상</label><input class="input" data-outfit="${i}:${j}" value="${esc(c.outfitDeltaEn||'')}" placeholder="비워두면 등록 의상"></div><div class="field"><label>소지품</label><input class="input" data-props="${i}:${j}" value="${esc((c.heldPropsEn||[]).join(', '))}" placeholder="쉼표로 구분"></div></div></div>`).join('');
-  return `<article class="pcard ${on?'on':''} ${locked?'locked':''}" data-panel-card="${i}" aria-label="${i+1}컷"><div class="pc-head"><span class="pno">${i+1}</span><span class="badge">${SHOT[p.shot]||esc(p.shot)}</span><span class="grow"></span><label class="locktog ${locked?'on':''}" title="고정하면 콘티를 다시 만들어도 이 컷은 그대로야"><input type="checkbox" data-lock="${i}" ${locked?'checked':''}>${locked?'🔒 고정됨':'🔓 고정'}</label><button type="button" class="btn tiny" data-refine="${i}" ${locked||s.restoredOnly?'disabled':''} title="이 컷만 다시 분석">↻ 재분석</button></div><p class="beat">${esc(p.beatKo)}</p><p class="focus">${esc(p.focusKo)}</p><div class="tlines">${lines}</div><details class="fold"><summary class="slotline">구도 · 인물 · 근거<span class="grow"></span><span class="badge">인물 ${p.cast.length}</span><span class="badge">근거 ${p.basis.length}</span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="field"><label>컷 구도 <span class="opt">NAI 영어</span></label><textarea class="ta compact mono" data-frame="${i}" rows="3" spellcheck="false">${esc(p.frameEn)}</textarea></div>${cast}<div class="field"><label>PC 부분 묘사 <span class="opt">POV일 때 손 · 팔</span></label><textarea class="ta compact mono" data-fragment="${i}" rows="2" placeholder="필요 없으면 비워둬" spellcheck="false">${esc(p.pcFragmentEn)}</textarea></div>${p.basis.map(b=>`<blockquote class="quote">${esc(b.quote)}</blockquote>`).join('')}</div></details></article>`;
+  const lines=p.texts.length?p.texts.map((t,j)=>`<div class="tline"><div class="tl-head"><span class="kind ${t.kind}">${KIND[t.kind]}</span>${t.speakerId?`<span class="who">${esc(nameOf(s,t.speakerId))}</span>`:(t.kind==='speech'||t.kind==='thought')?'<span class="who">화자 없음</span>':''}${t.speakerVisibility==='off_panel'?'<span class="badge">화면 밖</span>':''}</div><textarea class="ta line" data-text="${i}:${j}" rows="2" aria-label="${i+1}컷 ${KIND[t.kind]}">${esc(t.renderText)}</textarea><div class="src">원문 · ${esc(t.sourceText)}</div></div>`).join(''):'<div class="slotline is-static">대사 없음 · 그림으로만 표현</div>';
+  const cast=p.cast.map((c,j)=>`<div class="castblk"><div class="cb-head"><span class="avatar">${esc(nameOf(s,c.characterId).slice(0,1))}</span><b>${esc(nameOf(s,c.characterId))}</b><span class="badge">${POS[c.position]||esc(c.position)}</span><span class="badge ${c.actingBasis==='explicit'?'accent':''}">${ACT[c.actingBasis]||esc(c.actingBasis)}</span></div><div class="field"><label>자세 · 표정 <span class="opt">그림 생성용 영어</span></label><textarea class="ta compact mono" data-pose="${i}:${j}" rows="2" spellcheck="false">${esc(c.poseEn)}</textarea></div><div class="grid2 ${m?'stack':''}"><div class="field"><label>이 컷의 의상</label><input class="input" data-outfit="${i}:${j}" value="${esc(c.outfitDeltaEn||'')}" placeholder="비워두면 등록 의상"></div><div class="field"><label>소지품</label><input class="input" data-props="${i}:${j}" value="${esc((c.heldPropsEn||[]).join(', '))}" placeholder="쉼표로 구분"></div></div></div>`).join('');
+  return `<article class="pcard ${on?'on':''} ${locked?'locked':''}" data-panel-card="${i}" aria-label="${i+1}컷"><div class="pc-head"><span class="pno">${i+1}</span><span class="badge">${SHOT[p.shot]||esc(p.shot)}</span><span class="grow"></span><label class="locktog ${locked?'on':''}" title="고정하면 콘티를 다시 만들어도 이 컷은 유지됩니다"><input type="checkbox" data-lock="${i}" ${locked?'checked':''}>${locked?'🔒 고정됨':'🔓 고정'}</label><button type="button" class="btn tiny" data-refine="${i}" ${locked||s.restoredOnly?'disabled':''} title="이 컷만 다시 분석">↻ 재분석</button></div><p class="beat">${esc(p.beatKo)}</p><p class="focus">${esc(p.focusKo)}</p><div class="tlines">${lines}</div><details class="fold"><summary class="slotline">구도 · 인물 · 근거<span class="grow"></span><span class="badge">인물 ${p.cast.length}</span><span class="badge">근거 ${p.basis.length}</span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="field"><label>컷 구도 <span class="opt">그림 생성용 영어</span></label><textarea class="ta compact mono" data-frame="${i}" rows="3" spellcheck="false">${esc(p.frameEn)}</textarea></div>${cast}<div class="field"><label>주인공의 신체 일부 <span class="opt">1인칭 시점에서 보이는 손·팔 등</span></label><textarea class="ta compact mono" data-fragment="${i}" rows="2" placeholder="필요 없으면 비워 두세요" spellcheck="false">${esc(p.pcFragmentEn)}</textarea></div>${p.basis.map(b=>`<blockquote class="quote">${esc(b.quote)}</blockquote>`).join('')}</div></details></article>`;
 }
 function storyHtml(s,m){
   let h='';
-  if(s.needsReplan)h+='<div class="notebox warn">연출 옵션이 바뀌었어. ‘콘티 다시 만들기’를 눌러야 생성할 수 있어.</div>';
-  if(s.restoredOnly)h+='<div class="notebox">기록에서 연 만화야. 원래 메시지가 화면에 없어서 콘티 분석은 못 해. 대사 · 구도를 고쳐 다시 생성하는 건 돼.</div>';
+  if(s.needsReplan)h+='<div class="notebox warn">연출 옵션이 바뀌었습니다. ‘콘티 다시 만들기’를 눌러야 생성할 수 있습니다.</div>';
+  if(s.restoredOnly)h+='<div class="notebox">저장 기록에서 연 만화입니다. 원래 메시지가 화면에 없어 콘티를 다시 분석할 수 없습니다. 대사와 구도를 수정해 이미지를 다시 생성할 수 있습니다.</div>';
   h+=optionsHtml(s);
   if(!s.plan)return h+guideHtml();
   return h+planHeadHtml(s)+s.plan.panels.map((x,i)=>panelCardHtml(s,x,i,m)).join('');
 }
 function jsonHtml(s){
-  return `<p class="lead">구조를 직접 고칠 때만 써. 적용하면 형식 검사를 통과해야 반영돼.</p><textarea class="ta editor json" id="cc-json" spellcheck="false" aria-label="ComicPlan JSON">${esc(s.plan?JSON.stringify(s.plan,null,2):'')}</textarea><button type="button" class="btn" id="cc-json-apply" ${s.input?'':'disabled'}>JSON 적용</button>`;
+  return `<p class="lead">콘티의 데이터 구조를 직접 편집할 때 사용하세요. 적용하면 형식 검사를 통과해야 반영됩니다.</p><textarea class="ta editor json" id="cc-json" spellcheck="false" aria-label="만화 콘티 원본 (JSON)">${esc(s.plan?JSON.stringify(s.plan,null,2):'')}</textarea><button type="button" class="btn" id="cc-json-apply" ${s.input?'':'disabled'}>원본 데이터 적용</button>`;
 }
 function promptHtml(s,m){
   let ps=null,err='';
   if(s.plan){try{ps=s.promptOverride||cspComicCompile(s)}catch(e){err=e.message}}
-  let h='<p class="lead">콘티가 영어 프롬프트로 조립돼. 아래 문장을 직접 고치면 그대로 보내고, 콘티 · 인물 · 품질을 바꾸면 다시 조립돼.</p>';
-  if(s.promptOverride)h+='<div class="notebox accent">저장됐거나 직접 고친 프롬프트를 쓰는 중이야.</div>';
+  let h='<p class="lead">콘티가 영어 프롬프트로 조립됩니다. 아래 문장을 직접 고치면 그대로 보내고, 콘티 · 인물 · 품질을 바꾸면 다시 조립됩니다.</p>';
+  if(s.promptOverride)h+='<div class="notebox accent">저장했거나 직접 수정한 프롬프트를 사용 중입니다.</div>';
   if(err)h+=`<div class="notebox warn">${esc(err)}</div>`;
   h+=`<section class="blk"><div class="blk-title">공통 스타일</div><div class="field"><label for="cc-positive">화풍 · 작가 태그</label><textarea class="ta compact mono" id="cc-positive" rows="2" spellcheck="false">${esc(s.fixedPositive)}</textarea></div><div class="field"><label for="cc-negative">네거티브</label><textarea class="ta compact mono" id="cc-negative" rows="2" spellcheck="false">${esc(s.fixedNegative)}</textarea></div></section>`;
-  if(!ps){h+='<section class="blk"><div class="empty-mini"><b>아직 조립할 콘티가 없어</b><span>콘티를 만들면 NAI로 보낼 문장을 여기서 확인할 수 있어.</span></div></section>'}
+  if(!ps){h+='<section class="blk"><div class="empty-mini"><b>아직 조립할 콘티가 없습니다</b><span>콘티를 만들면 노벨AI로 보낼 문장을 여기서 확인할 수 있습니다.</span></div></section>'}
   else{
     const hasText=s.plan.panels.some(x=>x.texts.length);
-    h+=`<section class="blk"><div class="blk-title">Base Prompt ${hasText?'<span class="badge accent">대사 포함</span>':''}<span class="grow"></span><span class="help">${ps.basePrompt.length.toLocaleString()}자</span></div><textarea class="ta editor" id="cc-base" spellcheck="false" aria-label="Base Prompt">${esc(ps.basePrompt)}</textarea></section>`;
+    h+=`<section class="blk"><div class="blk-title">공통 프롬프트 ${hasText?'<span class="badge accent">대사 포함</span>':''}<span class="grow"></span><span class="help">${ps.basePrompt.length.toLocaleString()}자</span></div><textarea class="ta editor" id="cc-base" spellcheck="false" aria-label="공통 프롬프트">${esc(ps.basePrompt)}</textarea></section>`;
     h+=`<section class="blk"><div class="blk-title">캐릭터 <span class="badge accent">${ps.charPrompts.length}</span></div>${ps.charPrompts.map((c,i)=>`<div class="field"><label>${esc(c.name)}</label><textarea class="ta default mono" data-charprompt="${i}" spellcheck="false">${esc(c.prompt)}</textarea></div>`).join('')}</section>`;
     h+='<div class="row2"><button type="button" class="btn" id="cc-recompile" title="직접 고친 내용을 버리고 콘티에서 다시 만들기">↺ 콘티에서 다시 조립</button><button type="button" class="btn" id="cc-copy">⧉ 프롬프트 복사</button></div>';
   }
-  if(m)h+=`<details class="fold"><summary class="slotline"><b>ComicPlan JSON 편집</b><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody">${jsonHtml(s)}</div></details>`;
+  if(m)h+=`<details class="fold"><summary class="slotline"><b>만화 콘티 원본 편집 (JSON)</b><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody">${jsonHtml(s)}</div></details>`;
   return h;
 }
 function generateHtml(s){
   const g=s.generation,k=sizeKey(g),c=isCustom(s),n=Math.max(1,s.input?.targetParagraphs?.length||100);
-  return `<section class="blk"><div class="blk-title">이미지 크기</div><div class="chips">${SIZES.map(([key,name,detail])=>`<button type="button" class="chip ${key===k&&!c?'on':''}" data-cc-size="${key}" aria-pressed="${key===k&&!c}">${name} <small>${detail}</small></button>`).join('')}<button type="button" class="chip ${c?'on':''}" id="cc-size-custom" aria-pressed="${c}">직접 입력</button></div>${c?`<div class="grid2"><div class="field"><label>너비</label><input class="input" data-gen="width" type="number" min="64" max="4096" step="64" value="${g.width}"></div><div class="field"><label>높이</label><input class="input" data-gen="height" type="number" min="64" max="4096" step="64" value="${g.height}"></div></div><p class="help">64 단위로 맞춰줘.</p>`:''}</section>
-<section class="blk"><div class="blk-title">샘플링</div><div class="grid2"><div class="field"><label>스텝</label><input class="input" data-gen="steps" type="number" min="1" max="50" step="1" value="${g.steps}"></div><div class="field"><label for="cc-seed">Seed</label><input class="input" id="cc-seed" type="number" min="0" max="4294967295" value="${esc(g.seed)}" placeholder="비우면 랜덤"></div></div></section>
-<section class="blk"><details class="fold cc-advanced" ${s.comicAdvanced?'open':''}><summary class="slotline"><b>고급 설정</b><span class="optsum">가이던스 ${g.scale} · 리스케일 ${g.guidanceRescale}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="grid2"><div class="field"><label>가이던스 (CFG)</label><input class="input" data-gen="scale" type="number" min="0" max="10" step="0.1" value="${g.scale}"></div><div class="field"><label>리스케일</label><input class="input" data-gen="guidanceRescale" type="number" min="0" max="1" step="0.01" value="${g.guidanceRescale}"></div></div><div class="grid2"><div class="field"><label for="cc-sampler">샘플러</label><select class="select" id="cc-sampler">${samplerOpts(g.sampler)}</select></div><div class="field"><label for="cc-noise">노이즈 스케줄</label><select class="select" id="cc-noise">${noiseOpts(g.noiseSchedule)}</select></div></div><p class="help">만화용 UC는 라이트로 고정돼.</p></div></details></section>
-<section class="blk"><div class="blk-title">메시지에 넣을 위치</div><div class="grid2"><div class="field"><label for="cc-insert">몇 번째 문단 뒤</label><input class="input" id="cc-insert" type="number" min="1" max="${n}" value="${s.insertAfterParagraph+1}"></div></div>${s.input?`<p class="help">이 답변은 문단이 ${n}개야. 처음엔 마지막 문단 뒤로 잡혀 있어.</p>`:''}</section>`;
+  return `<section class="blk"><div class="blk-title">이미지 크기</div><div class="chips">${SIZES.map(([key,name,detail])=>`<button type="button" class="chip ${key===k&&!c?'on':''}" data-cc-size="${key}" aria-pressed="${key===k&&!c}">${name} <small>${detail}</small></button>`).join('')}<button type="button" class="chip ${c?'on':''}" id="cc-size-custom" aria-pressed="${c}">직접 입력</button></div>${c?`<div class="grid2"><div class="field"><label>너비</label><input class="input" data-gen="width" type="number" min="64" max="4096" step="64" value="${g.width}"></div><div class="field"><label>높이</label><input class="input" data-gen="height" type="number" min="64" max="4096" step="64" value="${g.height}"></div></div><p class="help">64 단위로 맞춰 주세요.</p>`:''}</section>
+<section class="blk"><div class="blk-title">샘플링</div><div class="grid2"><div class="field"><label>생성 단계 수</label><input class="input" data-gen="steps" type="number" min="1" max="50" step="1" value="${g.steps}"></div><div class="field"><label for="cc-seed">시드 (생성 기준 숫자)</label><input class="input" id="cc-seed" type="number" min="0" max="4294967295" value="${esc(g.seed)}" placeholder="비우면 랜덤"></div></div></section>
+<section class="blk"><details class="fold cc-advanced" ${s.comicAdvanced?'open':''}><summary class="slotline"><b>고급 설정</b><span class="optsum">반영 강도 ${g.scale} · 강도 보정 ${g.guidanceRescale}</span><span class="grow"></span><span class="chev" aria-hidden="true"></span></summary><div class="foldbody"><div class="grid2"><div class="field"><label>프롬프트 반영 강도</label><input class="input" data-gen="scale" type="number" min="0" max="10" step="0.1" value="${g.scale}"></div><div class="field"><label>반영 강도 보정</label><input class="input" data-gen="guidanceRescale" type="number" min="0" max="1" step="0.01" value="${g.guidanceRescale}"></div></div><div class="grid2"><div class="field"><label for="cc-sampler">이미지 생성 방식</label><select class="select" id="cc-sampler">${samplerOpts(g.sampler)}</select></div><div class="field"><label for="cc-noise">노이즈 조절 방식</label><select class="select" id="cc-noise">${noiseOpts(g.noiseSchedule)}</select></div></div><p class="help">만화의 제외 태그 프리셋은 ‘가볍게 제외’로 고정됩니다.</p></div></details></section>
+<section class="blk"><div class="blk-title">메시지에 넣을 위치</div><div class="grid2"><div class="field"><label for="cc-insert">몇 번째 문단 뒤</label><input class="input" id="cc-insert" type="number" min="1" max="${n}" value="${s.insertAfterParagraph+1}"></div></div>${s.input?`<p class="help">이 답변은 문단이 ${n}개입니다. 처음엔 마지막 문단 뒤로 잡혀 있습니다.</p>`:''}</section>`;
 }
 function charactersHtml(s){
   const list=s.registry.filter(r=>!r.isPc||r.enabled),count=id=>s.plan?s.plan.panels.filter(p=>p.cast.some(c=>c.characterId===id)).length:0,pcOff=s.registry.some(r=>r.isPc&&!r.enabled);
-  return `<p class="lead">이 만화에만 쓰는 외형이야. 여기서 고쳐도 방의 캐릭터 등록값은 그대로야.</p>${list.map(c=>`<section class="blk charblk"><div class="cb-head"><span class="avatar">${esc(c.name.slice(0,1))}</span><b>${esc(c.name)}</b>${c.isPc?'<span class="badge accent">PC</span>':''}<span class="grow"></span>${s.plan?`<span class="badge">${count(c.characterId)}컷 등장</span>`:''}</div><div class="field"><label>고정 외형</label><textarea class="ta compact mono" data-identity="${esc(c.characterId)}" rows="3" spellcheck="false">${esc(c.visualIdentity)}</textarea></div><div class="field"><label>기본 의상</label><textarea class="ta compact mono" data-baseoutfit="${esc(c.characterId)}" rows="2" spellcheck="false">${esc(c.currentOutfit)}</textarea></div></section>`).join('')}${pcOff?'<div class="slotline is-static">PC 꺼짐 · 방 설정의 PC 사용 여부를 따라가</div>':''}`;
+  return `<p class="lead">이 만화에만 쓰는 외형입니다. 여기서 고쳐도 방의 캐릭터 등록값은 그대로입니다.</p>${list.map(c=>`<section class="blk charblk"><div class="cb-head"><span class="avatar">${esc(c.name.slice(0,1))}</span><b>${esc(c.name)}</b>${c.isPc?'<span class="badge accent">주인공</span>':''}<span class="grow"></span>${s.plan?`<span class="badge">${count(c.characterId)}컷 등장</span>`:''}</div><div class="field"><label>고정 외형</label><textarea class="ta compact mono" data-identity="${esc(c.characterId)}" rows="3" spellcheck="false">${esc(c.visualIdentity)}</textarea></div><div class="field"><label>기본 의상</label><textarea class="ta compact mono" data-baseoutfit="${esc(c.characterId)}" rows="2" spellcheck="false">${esc(c.currentOutfit)}</textarea></div></section>`).join('')}${pcOff?'<div class="slotline is-static">주인공 꺼짐 · 이 방의 주인공 설정 적용</div>':''}`;
 }
 function instructionsHtml(){
   const settings=getGlobalSettings(),DIRECTOR=settings.comicDirectorInstruction||CSP_COMIC_DIRECTOR,RENDERER=settings.comicRendererInstruction||CSP_COMIC_RENDERER;
-  return `<p class="lead">만화에만 쓰는 지침이야. 삽화 지침과 따로 저장되고, JSON 출력 형식은 프로그램이 알아서 붙여.</p><section class="blk"><div class="field"><label for="cc-director">만화 디렉터 지침</label><textarea class="ta editor" id="cc-director" spellcheck="false">${esc(DIRECTOR)}</textarea></div><div class="field"><label for="cc-renderer">NAI V5 만화 작성 지침</label><textarea class="ta editor" id="cc-renderer" spellcheck="false">${esc(RENDERER)}</textarea></div></section><div class="row2"><button type="button" class="btn" id="cc-save-instructions">지침 저장</button><button type="button" class="btn danger" id="cc-reset-instructions">기본 지침으로 복원</button></div>`;
+  return `<p class="lead">만화에만 쓰는 지침입니다. 삽화 지침과 따로 저장되고, JSON 출력 형식은 자동으로 추가됩니다.</p><section class="blk"><div class="field"><label for="cc-director">만화 디렉터 지침</label><textarea class="ta editor" id="cc-director" spellcheck="false">${esc(DIRECTOR)}</textarea></div><div class="field"><label for="cc-renderer">노벨AI V5 만화 작성 지침</label><textarea class="ta editor" id="cc-renderer" spellcheck="false">${esc(RENDERER)}</textarea></div></section><div class="row2"><button type="button" class="btn" id="cc-save-instructions">지침 저장</button><button type="button" class="btn danger" id="cc-reset-instructions">기본 지침으로 복원</button></div>`;
 }
 
 /* ───────── PC 화면 ───────── */
@@ -14273,13 +14763,13 @@ function pcHtml(s){
   const tabBtn=(k,label,extra='')=>`<button type="button" class="tab ${tab===k?'active':''}" data-tab="${k}" role="tab" aria-selected="${tab===k}" ${d}>${label}${extra}</button>`;
   const body={story:storyHtml,prompt:promptHtml,generate:generateHtml}[tab](s,false);
   const railBtn=(k,ic,t)=>`<button type="button" class="iconbtn ${s.tool===k?'active':''}" data-tool="${k}" ${d} title="${t}" aria-label="${t}" aria-pressed="${s.tool===k}">${ic}</button>`;
-  const toolTitle={characters:`👥 인물 <span class="badge accent">${s.registry.filter(r=>!r.isPc||r.enabled).length}</span>`,instructions:'📜 만화 지침',json:'⌘ ComicPlan JSON'}[s.tool];
+  const toolTitle={characters:`👥 인물 <span class="badge accent">${s.registry.filter(r=>!r.isPc||r.enabled).length}</span>`,instructions:'📜 만화 지침',json:'⌘ 만화 콘티 원본 (JSON)'}[s.tool];
   const toolBody=s.tool==='characters'?charactersHtml(s):s.tool==='instructions'?instructionsHtml():s.tool==='json'?jsonHtml(s):'';
-  const film=p?`<span class="film-label">컷</span><div class="pchips">${p.panels.map((x,i)=>`<button type="button" class="pchip ${s.comicSel===i?'on':''}" data-cc-panel="${i}" title="${esc(x.beatKo)}"><b>${i+1}</b>${SHOT[x.shot]||esc(x.shot)}${s.locked.has(x.id)?' 🔒':''}${x.texts.length?`<span class="pc-t">💬${x.texts.length}</span>`:''}</button>`).join('')}</div><div class="grow"></div><span class="film-meta">${LAYOUT_LABELS[p.page.layout]} · ${p.page.readingDirection==='rtl'?'오른쪽부터':'왼쪽부터'} 읽기 · 배치는 실제 그림과 다를 수 있어</span>`:'<span class="film-label">컷</span><span class="help">콘티를 만들면 컷이 여기 나란히 보여.</span>';
+  const film=p?`<span class="film-label">컷</span><div class="pchips">${p.panels.map((x,i)=>`<button type="button" class="pchip ${s.comicSel===i?'on':''}" data-cc-panel="${i}" title="${esc(x.beatKo)}"><b>${i+1}</b>${SHOT[x.shot]||esc(x.shot)}${s.locked.has(x.id)?' 🔒':''}${x.texts.length?`<span class="pc-t">💬${x.texts.length}</span>`:''}</button>`).join('')}</div><div class="grow"></div><span class="film-meta">${LAYOUT_LABELS[p.page.layout]} · ${p.page.readingDirection==='rtl'?'오른쪽부터':'왼쪽부터'} 읽기 · 배치는 실제 그림과 다를 수 있습니다</span>`:'<span class="film-label">컷</span><span class="help">콘티를 만들면 컷이 여기 나란히 표시됩니다.</span>';
   return `<div class="veil"><div class="v35-app" role="dialog" aria-modal="true" aria-label="만화 스튜디오">
-<div class="v35-top"><div class="v35-brand"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> Scene Painter <small>만화 스튜디오</small></div><span class="topsep" aria-hidden="true"></span><select class="select q" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'NAI V5 Full',[MODEL_CURATED]:'NAI V5 Curated'},s.generation.model)}</select><select class="select q" id="cc-quality" aria-label="V5 품질" ${d}>${opts({none:'품질 · 없음',light:'품질 · 라이트',standard:'품질 · 표준'},s.generation.v5QualityPreset)}</select><select class="select q" id="cc-q-size" aria-label="이미지 크기" ${d}>${sizeOpts(s)}</select><div class="grow"></div><button type="button" class="iconbtn close" id="cc-close" aria-label="닫기" title="닫기 (Esc)">×</button></div>
+<div class="v35-top"><div class="v35-brand"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 장면 삽화 <small>만화 스튜디오</small></div><span class="topsep" aria-hidden="true"></span><select class="select q" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 Full(전체판)',[MODEL_CURATED]:'V5 Curated(엄선판)'},s.generation.model)}</select><select class="select q" id="cc-quality" aria-label="V5 품질" ${d}>${opts({none:'품질 · 없음',light:'품질 · 라이트',standard:'품질 · 표준'},s.generation.v5QualityPreset)}</select><select class="select q" id="cc-q-size" aria-label="이미지 크기" ${d}>${sizeOpts(s)}</select><div class="grow"></div><button type="button" class="iconbtn close" id="cc-close" aria-label="닫기" title="닫기 (Esc)">×</button></div>
 <div class="studio ${s.tool?'panel':''}">
-<div class="rail">${railBtn('characters','👥','인물 외형')}${railBtn('instructions','📜','만화 지침')}<div class="grow"></div>${railBtn('json','⌘','ComicPlan JSON')}</div>
+<div class="rail">${railBtn('characters','👥','인물 외형')}${railBtn('instructions','📜','만화 지침')}<div class="grow"></div>${railBtn('json','⌘','만화 콘티 원본 (JSON)')}</div>
 ${s.tool?`<aside class="context-panel" data-scroll="tool" aria-label="도구 패널"><div class="panel-head"><h3>${toolTitle}</h3><button type="button" class="iconbtn" style="margin-left:auto" data-close-tool aria-label="도구 패널 닫기">×</button></div><fieldset ${d}>${toolBody}</fieldset></aside>`:''}
 <main class="output">${canvasHtml(s,false)}<div class="film">${film}</div></main>
 <aside class="inspector"><div class="inspector-tabs" role="tablist">${tabBtn('story','<svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 콘티',p?` <span class="badge">${p.panels.length}</span>`:'')}${tabBtn('prompt','✍ 프롬프트',s.promptOverride?' <i class="dot" title="직접 수정됨"></i>':'')}${tabBtn('generate','⚙ 생성')}${tabBtn('mixer','✂ 컷 편집')}</div><div class="inspector-body" data-scroll="inspector"><fieldset ${d}>${body}</fieldset></div></aside>
@@ -14296,7 +14786,7 @@ function mobileHtml(s){
   const body={story:storyHtml,characters:charactersHtml,prompt:promptHtml,generate:generateHtml,instructions:instructionsHtml}[tab](s,true);
   const flag=s.needsReplan?'<span class="v35m-dirty warn">● 옵션 바뀜</span>':s.promptOverride?'<span class="v35m-dirty">● 수정됨</span>':'';
   return `<div class="v35m-top"><button type="button" class="iconbtn" id="cc-close" aria-label="닫기">←</button><div class="v35m-titles"><div class="v35m-title"><svg class="comic-brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg>만화 스튜디오</div>${p?`<div class="v35m-sub">${esc(p.titleKo)}</div>`:''}</div>${flag}<div class="grow"></div>${quotaHtml(s)}<button type="button" class="iconbtn" id="cc-illustration" ${s.busy||!s.markdown?'disabled':''} aria-label="삽화로 전환" title="삽화로 전환">🖼</button></div>
-<div class="v35m-media">${canvasHtml(s,true)}${s.error?`<div class="v35m-error" role="alert">${esc(s.error)}</div>`:''}<div class="v35m-quick"><select class="v35m-chipselect accent" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 Full',[MODEL_CURATED]:'V5 Curated'},s.generation.model)}</select><select class="v35m-chipselect" id="cc-quality" aria-label="품질" ${d}>${opts({none:'품질 없음',light:'라이트',standard:'표준'},s.generation.v5QualityPreset)}</select><select class="v35m-chipselect" id="cc-q-size" aria-label="크기" ${d}>${sizeOpts(s)}</select></div></div>
+<div class="v35m-media">${canvasHtml(s,true)}${s.error?`<div class="v35m-error" role="alert">${esc(s.error)}</div>`:''}<div class="v35m-quick"><select class="v35m-chipselect accent" id="cc-model" aria-label="모델" ${d}>${opts({[MODEL_FULL]:'V5 Full(전체판)',[MODEL_CURATED]:'V5 Curated(엄선판)'},s.generation.model)}</select><select class="v35m-chipselect" id="cc-quality" aria-label="품질" ${d}>${opts({none:'품질 없음',light:'라이트',standard:'표준'},s.generation.v5QualityPreset)}</select><select class="v35m-chipselect" id="cc-q-size" aria-label="크기" ${d}>${sizeOpts(s)}</select></div></div>
 <div class="v35m-tabs"><div class="v35m-seg" role="tablist">${tabs.map(([k,l])=>`<button type="button" data-tab="${k}" class="${tab===k?'active':''}" role="tab" aria-selected="${tab===k}" ${d}>${l}${k==='prompt'&&s.promptOverride?'<i class="dot"></i>':''}</button>`).join('')}</div></div>
 <div class="v35m-scroll" data-scroll="m"><fieldset ${d}>${body}</fieldset></div>
 ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:''}
@@ -14305,9 +14795,8 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
 
     return {pcHtml,mobileHtml,canGenerate,textLength,textLimit,sel,css:"/* [공통] */\n.cs{font:13px/20px var(--font);color:var(--tx);-webkit-font-smoothing:antialiased;text-align:left}\n.cs *,.cs *::before,.cs *::after{box-sizing:border-box}\n.cs button,.cs input,.cs select,.cs textarea{font:inherit;color:inherit;margin:0}\n.cs button{cursor:pointer}\n.cs button:disabled{opacity:.45;cursor:default}\n.cs fieldset{border:0;margin:0;padding:0;min-width:0}\n.cs p{margin:0}\n.cs .grow{flex:1}\n.cs :focus-visible{outline:2px solid var(--ac);outline-offset:1px}\n.cs .btn{height:30px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx);display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;font-weight:500}\n.cs .btn:hover:not(:disabled){background:var(--sf3)}\n.cs .btn.ghost{background:transparent;border-color:transparent;color:var(--tx2)}\n.cs .btn.ghost:hover:not(:disabled){background:var(--hover);color:var(--tx)}\n.cs .btn.primary{height:36px;padding:0 16px;background:var(--acs);border-color:transparent;color:#fff;font-weight:600}\n.cs .btn.primary:hover:not(:disabled){background:var(--acs);filter:brightness(1.08)}\n.cs .btn.danger{background:transparent;color:var(--danger);border-color:var(--line)}\n.cs .btn.danger:hover:not(:disabled){background:var(--hover);border-color:var(--danger)}\n.cs .btn.tiny{height:24px;padding:0 8px;font-size:11px}\n.cs .iconbtn{width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:var(--r1);background:transparent;color:var(--tx2);display:grid;place-items:center;font-size:15px;line-height:1}\n.cs .iconbtn:hover:not(:disabled){background:var(--hover);color:var(--tx)}\n.cs .iconbtn.active{background:var(--soft);color:var(--ac)}\n.cs .input,.cs .select,.cs .ta{width:100%;border:1px solid var(--line);border-radius:var(--r2);background:var(--sf2);outline:none;color:var(--tx)}\n.cs .input,.cs .select{height:34px;padding:0 10px}\n.cs .input:focus,.cs .select:focus,.cs .ta:focus{border-color:var(--ac)}\n.cs .input::placeholder,.cs .ta::placeholder{color:var(--tx3)}\n.cs .ta{display:block;padding:8px 10px;line-height:19px;resize:vertical}\n.cs .ta.compact{min-height:64px}\n.cs .ta.line{min-height:48px}\n.cs .ta.default{min-height:104px}\n.cs .ta.mono{font:11.5px/18px var(--mono)}\n.cs .ta.editor{min-height:200px;font:11px/18px var(--mono)}\n.cs .field{display:flex;flex-direction:column;gap:4px;min-width:0}\n.cs .field>label{font-size:12px;line-height:16px;color:var(--tx2);font-weight:600}\n.cs .field>label .opt{font-weight:400;color:var(--tx3);margin-left:4px}\n.cs .help{font-size:11px;line-height:16px;color:var(--tx3)}\n.cs .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}\n.cs .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}\n.cs .grid3 .select{padding:0 6px 0 8px;font-size:12.5px}\n.cs .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}\n.cs .badge{display:inline-flex;align-items:center;height:20px;padding:0 6px;font-size:10px;font-weight:700;border:1px solid var(--line);border-radius:6px;color:var(--tx3);white-space:nowrap;flex:0 0 auto}\n.cs .badge.accent{background:var(--soft);border-color:transparent;color:var(--ac)}\n.cs .badge.ok{color:var(--ok)}\n.cs .badge.warnb{color:var(--warn);border-color:var(--warn)}\n.cs .blk-title{display:flex;align-items:center;gap:6px;font-size:13px;line-height:20px;font-weight:600}\n.cs .lead{color:var(--tx3);font-size:11.5px;line-height:17px}\n.cs .notebox{padding:9px 11px;border:1px solid var(--line);border-radius:var(--r2);background:var(--sf2);color:var(--tx2);font-size:12px;line-height:18px}\n.cs .notebox.warn{border-color:var(--warn);color:var(--warn);background:transparent}\n.cs .notebox.accent{border-color:transparent;background:var(--soft);color:var(--ac)}\n.cs .linkbtn{border:0;background:none;padding:0;color:inherit;font-weight:700;text-decoration:underline;text-underline-offset:2px}\n\n/* 접기(details) — 삽화 스튜디오 slotline 모양 */\n.cs .fold>summary{list-style:none}\n.cs .fold>summary::-webkit-details-marker{display:none}\n.cs .slotline{min-height:32px;display:flex;align-items:center;gap:6px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r2);background:var(--sf2);font-size:12px;color:var(--tx2);cursor:pointer;user-select:none;min-width:0}\n.cs .slotline b{color:var(--tx);font-weight:600;white-space:nowrap}\n.cs .slotline:hover{background:var(--sf3);color:var(--tx)}\n.cs .slotline.is-static{cursor:default;background:transparent;border-style:dashed;color:var(--tx3)}\n.cs .slotline.is-static:hover{background:transparent;color:var(--tx3)}\n.cs .fold[open]>.slotline{border-radius:var(--r2) var(--r2) 0 0;background:var(--sf3);color:var(--tx)}\n.cs .foldbody{border:1px solid var(--line);border-top:0;border-radius:0 0 var(--r2) var(--r2);padding:12px;display:flex;flex-direction:column;gap:12px}\n.cs .optsum{font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}\n.cs .chev{width:7px;height:7px;flex:0 0 7px;margin:0 3px 3px 4px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);opacity:.7}\n.cs .fold[open]>.slotline .chev{transform:rotate(225deg);margin:3px 3px 0 4px}\n\n/* 캔버스 · 콘티 페이지 */\n.cs .canvas-wrap{position:relative;min-height:0}\n.cs .canvas-stage{position:absolute;inset:14px;container-type:size;display:flex;align-items:center;justify-content:center}\n.cs .canvas-wrap.has-seg .canvas-stage{top:52px}\n.cs .canvas{position:relative;display:flex}\n.cs .result-img{display:block;width:auto;height:auto;max-width:100cqw;max-height:100cqh;border:1px solid var(--line);border-radius:var(--r3);background:#fff}\n.cs .canvas-tools{position:absolute;right:8px;top:8px;display:flex;gap:4px;opacity:.85}\n.cs .canvas:hover .canvas-tools{opacity:1}\n.cs .glass{background:rgba(12,14,20,.62)!important;border:1px solid rgba(255,255,255,.14)!important;color:#e9ebf1!important;backdrop-filter:blur(6px)}\n.cs .viewseg{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:3;display:flex;gap:2px;padding:2px;border:1px solid var(--line);border-radius:10px;background:var(--sf)}\n.cs .viewseg button{height:28px;min-width:60px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--tx3);font-size:12px}\n.cs .viewseg button.on{background:var(--sf3);color:var(--tx);font-weight:600}\n.cs .board{--gap:8px;width:min(100cqw,calc(100cqh * var(--iw) / var(--ih)));aspect-ratio:var(--iw) / var(--ih);display:grid;gap:var(--gap);padding:var(--gap);background:var(--page);border:1px solid var(--line);border-radius:var(--r3)}\n.cs .board.single{grid-template:minmax(0,1fr) / minmax(0,1fr)}\n.cs .board.vertical2{grid-template-rows:repeat(2,minmax(0,1fr))}\n.cs .board.vertical3{grid-template-rows:repeat(3,minmax(0,1fr))}\n.cs .board.vertical4{grid-template-rows:repeat(4,minmax(0,1fr))}\n.cs .board.grid4{grid-template:repeat(2,minmax(0,1fr)) / repeat(2,minmax(0,1fr))}\n.cs .board.topwide_bottom2{grid-template:minmax(0,1.15fr) minmax(0,1fr) / repeat(2,minmax(0,1fr))}\n.cs .board.topwide_bottom2>.cell:first-child{grid-column:1 / -1}\n.cs .cell{direction:ltr;position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;padding:10px;border:1.5px solid var(--line);border-radius:6px;background:var(--cell);color:var(--tx);text-align:left;overflow:hidden;transition:border-color .15s,box-shadow .15s}\n.cs button.cell:hover{border-color:var(--tx3)}\n.cs .cell.on{border-color:var(--ac);box-shadow:0 0 0 3px var(--soft)}\n.cs .cell-head{display:flex;align-items:center;gap:6px}\n.cs .cell-no{width:20px;height:20px;flex:0 0 20px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11px;font-weight:700}\n.cs .cell.on .cell-no{background:var(--acs);color:#fff}\n.cs .cell-shot{min-width:0;font-size:10.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs .cell-focus{font-size:11px;line-height:16px;color:var(--tx3);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}\n.cs .cell-lock{margin-left:auto;font-size:11px}\n.cs .cell-beat{font-size:12px;line-height:17px;color:var(--tx2);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}\n.cs .cell-texts{margin-top:auto;display:flex;flex-wrap:wrap;gap:5px;min-width:0}\n.cs .bub{max-width:100%;padding:3px 9px;font-size:11px;line-height:15px;border:1.5px solid var(--tx2);border-radius:12px;background:var(--sf);color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs .bub.thought{border-style:dashed;border-radius:14px}\n.cs .bub.narration{border-radius:3px;border-color:var(--line);background:var(--sf3)}\n.cs .bub.sfx{border:0;background:transparent;padding:0 2px;font-weight:800;font-style:italic;color:var(--ac)}\n.cs .bub-none{font-size:10.5px;color:var(--tx3)}\n.cs .board.ghost .cell{border-style:dashed;background:transparent}\n.cs .board.ghost .cell-no{background:var(--sf3);color:var(--tx3)}\n.cs .ghost-note{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(86%,270px);padding:14px 16px;border:1px solid var(--line);border-radius:var(--r3);background:var(--sf);box-shadow:0 8px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:4px;text-align:center}\n.cs .ghost-note b{font-size:14px;font-weight:600}\n.cs .ghost-note span{font-size:12px;line-height:18px;color:var(--tx2)}\n.cs .ghost-note small{font-size:11px;color:var(--tx3)}\n.cs .loading{position:absolute;inset:0;z-index:5;background:rgba(8,9,13,.62);backdrop-filter:blur(3px);display:grid;place-items:center}\n.cs .loading-card{width:min(320px,82%);padding:18px 20px;text-align:center;background:rgba(15,17,24,.92);border:1px solid rgba(255,255,255,.1);border-radius:var(--r3);color:#e9ebf1;display:flex;flex-direction:column;align-items:center;gap:4px}\n.cs .loading-card small{font-size:11px;color:rgba(233,235,241,.6)}\n.cs .spinner{width:18px;height:18px;margin-bottom:6px;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;border-radius:50%;animation:ccspin .75s linear infinite}\n@keyframes ccspin{to{transform:rotate(360deg)}}\n.cs .canvas-error{position:absolute;left:16px;right:16px;bottom:16px;z-index:6;padding:11px 12px;border:1px solid var(--danger);border-radius:var(--r3);background:var(--sf);color:var(--danger);font-size:12px;line-height:18px}\n\n/* 콘티 탭 */\n.cs .planhead h3{margin:0;font-size:15px;line-height:21px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.cs .ph-row{display:flex;align-items:center;gap:8px}\n.cs .gauge{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--tx3)}\n.cs .gtrack{flex:1;height:5px;border-radius:99px;background:var(--line);overflow:hidden}\n.cs .gtrack i{display:block;height:100%;border-radius:inherit;background:var(--ac)}\n.cs .gauge.near .gtrack i{background:var(--warn)}\n.cs .gauge.over .gtrack i{background:var(--danger)}\n.cs .gauge b{color:var(--tx2);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}\n.cs .gauge.over b{color:var(--danger)}\n.cs .contlist{margin:0;padding-left:18px;color:var(--tx2);font-size:12px;line-height:19px}\n.cs .steps{margin:0;padding:0;list-style:none;counter-reset:st;display:flex;flex-direction:column;gap:12px}\n.cs .steps li{counter-increment:st;display:grid;grid-template-columns:22px 1fr;column-gap:10px}\n.cs .steps li::before{content:counter(st);grid-row:span 2;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11px;font-weight:700}\n.cs .steps b{font-size:12.5px;font-weight:600}\n.cs .steps span{font-size:11.5px;line-height:17px;color:var(--tx3)}\n.cs .pcard{border:1px solid var(--line);border-radius:var(--r3);background:var(--sf);padding:12px;display:flex;flex-direction:column;gap:9px;scroll-margin-top:12px;transition:border-color .15s,box-shadow .15s}\n.cs .pcard.on{border-color:var(--ac);box-shadow:0 0 0 3px var(--soft)}\n.cs .pcard.locked{background:var(--sf2)}\n.cs .pc-head{display:flex;align-items:center;gap:6px}\n.cs .pno{width:22px;height:22px;flex:0 0 22px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11.5px;font-weight:700}\n.cs .pcard.on .pno{background:var(--acs);color:#fff}\n.cs .locktog{position:relative;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:var(--r1);display:inline-flex;align-items:center;font-size:11px;color:var(--tx2);cursor:pointer;user-select:none;white-space:nowrap}\n.cs .locktog input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}\n.cs .locktog:hover{background:var(--hover)}\n.cs .locktog.on{background:var(--soft);border-color:transparent;color:var(--ac);font-weight:600}\n.cs .locktog:has(input:focus-visible){outline:2px solid var(--ac);outline-offset:1px}\n.cs fieldset:disabled .locktog{opacity:.45;cursor:default}\n.cs fieldset:disabled .ta,.cs fieldset:disabled .input,.cs fieldset:disabled .select{opacity:.6}\n.cs .beat{font-size:13px;line-height:19px;font-weight:500;color:var(--tx)}\n.cs .focus{font-size:11.5px;line-height:17px;color:var(--tx3)}\n.cs .tlines{display:flex;flex-direction:column;gap:9px}\n.cs .tline{display:flex;flex-direction:column;gap:4px}\n.cs .tl-head{display:flex;align-items:center;gap:6px;font-size:11.5px}\n.cs .kind{height:18px;padding:0 6px;border-radius:5px;display:inline-flex;align-items:center;font-size:10px;font-weight:700;background:var(--sf3);color:var(--tx2)}\n.cs .kind.speech{background:var(--soft);color:var(--ac)}\n.cs .kind.thought{background:transparent;border:1px dashed var(--tx3)}\n.cs .kind.sfx{color:var(--warn)}\n.cs .who{font-weight:600;color:var(--tx)}\n.cs .src{padding-left:8px;border-left:2px solid var(--line);font-size:11px;line-height:16px;color:var(--tx3)}\n.cs .castblk{padding:10px;border-radius:var(--r2);background:var(--sf2);display:flex;flex-direction:column;gap:10px}\n.cs .pcard.locked .castblk{background:var(--sf3)}\n.cs .cb-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.cs .cb-head b{font-size:12.5px;font-weight:600}\n.cs .avatar{width:22px;height:22px;flex:0 0 22px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--ac);font-size:11px;font-weight:700}\n.cs .quote{margin:0;padding:8px 10px;border-left:2px solid var(--ac);border-radius:0 9px 9px 0;background:var(--soft);color:var(--tx);font-size:12px;line-height:18px}\n.cs .empty-mini{display:flex;flex-direction:column;gap:4px;padding:18px 12px;text-align:center;border:1px dashed var(--line);border-radius:var(--r2)}\n.cs .empty-mini b{font-size:12.5px;font-weight:600}\n.cs .empty-mini span{font-size:11.5px;color:var(--tx3)}\n\n/* 생성 탭 칩 (설정창 chips) */\n.cs .chips{display:flex;gap:6px;flex-wrap:wrap}\n.cs .chip{min-height:32px;padding:5px 10px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx2);font-size:12px;display:inline-flex;align-items:center;gap:6px}\n.cs .chip small{font-size:10.5px;color:var(--tx3)}\n.cs .chip:hover:not(:disabled){background:var(--sf3);color:var(--tx)}\n.cs .chip.on{background:var(--soft);border-color:var(--ac);color:var(--ac);font-weight:600}\n.cs .chip.on small{color:var(--ac)}\n\n/* 할당량 — 안쪽 cq-* 클래스는 cspComicPaintQuota가 찾으므로 이름 유지 */\n.cs .comic-quota{height:30px;display:flex;align-items:center;gap:7px;padding:0 8px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx3);min-width:0;flex:0 0 auto}\n.cs .comic-quota:hover:not(:disabled){background:var(--sf3);color:var(--tx2)}\n.cs .cq-label,.cs .cq-anlas{font-size:10px;white-space:nowrap}\n.cs .cq-track{width:82px;height:6px;flex:0 0 auto;border-radius:999px;background:var(--line);overflow:hidden}\n.cs .cq-fill{display:block;height:100%;width:0;border-radius:inherit;background:var(--ac);transition:width .22s ease}\n.cs .comic-quota.is-low .cq-fill{background:var(--warn)}\n.cs .comic-quota.is-empty .cq-fill{background:var(--danger)}\n.cs .cq-pct{min-width:32px;text-align:right;font-size:10px;line-height:14px;color:var(--tx2);font-variant-numeric:tabular-nums}\n.cs .comic-quota:disabled{opacity:.7}\n@media (prefers-reduced-motion:reduce){.cs *{transition:none!important}.cs .spinner{animation-duration:2.2s}}\n\n/* [PC 전용] 삽화 스튜디오 틀: 위 바 · 레일 · (도구 패널) · 캔버스 · 인스펙터 · 아래 바 */\n.cs-pc{position:absolute;inset:0}\n.cs-pc .veil{position:absolute;inset:0;display:grid;place-items:center;padding:24px;background:var(--scrim)}\n.cs-pc .v35-app{width:min(100%,1480px);height:min(100%,860px);min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);border:1px solid var(--line);border-radius:var(--r4);box-shadow:var(--shadow)}\n.cs-pc .v35-top{height:46px;flex:0 0 46px;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--sf);border-bottom:1px solid var(--line)}\n.cs-pc .v35-brand{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;white-space:nowrap}\n.cs-pc .v35-brand small{font-size:11px;color:var(--tx3);font-weight:400}\n.cs-pc .topsep{width:1px;height:20px;margin:0 6px;background:var(--line)}\n.cs-pc .select.q{width:auto;height:30px;padding:0 6px 0 9px;font-size:12px}\n.cs-pc .close{font-size:20px}\n.cs-pc .studio{flex:1;min-height:0;display:grid;grid-template-columns:44px minmax(0,1fr) 392px}\n.cs-pc .studio.panel{grid-template-columns:44px 320px minmax(0,1fr) 392px}\n.cs-pc .rail{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 0;background:var(--sf);border-right:1px solid var(--line)}\n.cs-pc .studio.panel .rail{border-right:0}\n.cs-pc .rail .iconbtn{width:34px;height:34px;font-size:16px}\n.cs-pc .context-panel{min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px;background:var(--sf);border-right:1px solid var(--line);position:relative}\n.cs-pc .context-panel>fieldset{display:flex;flex-direction:column;gap:12px}\n.cs-pc .panel-head{display:flex;align-items:center;gap:6px;margin-bottom:10px}\n.cs-pc .panel-head h3{margin:0;display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600}\n.cs-pc .context-panel .charblk{padding:10px;border-radius:var(--r2);background:var(--sf2);display:flex;flex-direction:column;gap:10px}\n.cs-pc .context-panel .ta.editor{min-height:260px}\n.cs-pc .context-panel .ta.json{min-height:430px}\n.cs-pc .output{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--sf2)}\n.cs-pc .output .canvas-wrap{flex:1}\n.cs-pc .film{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--sf);border-top:1px solid var(--line);min-width:0}\n.cs-pc .film-label{font-size:11px;color:var(--tx3);flex:0 0 auto}\n.cs-pc .pchips{display:flex;gap:6px;flex:0 0 auto}\n.cs-pc .pchip{height:30px;padding:0 10px 0 5px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2);color:var(--tx2);display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}\n.cs-pc .pchip b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;background:var(--sf3);color:var(--tx2);font-size:11px}\n.cs-pc .pchip:hover{color:var(--tx)}\n.cs-pc .pchip.on{background:var(--soft);border-color:var(--ac);color:var(--tx)}\n.cs-pc .pchip.on b{background:var(--acs);color:#fff}\n.cs-pc .pchip .pc-t{font-size:10.5px;color:var(--tx3)}\n.cs-pc .film-meta{min-width:0;font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-pc .inspector{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--sf);border-left:1px solid var(--line)}\n.cs-pc .inspector-tabs{height:40px;flex:0 0 40px;display:flex;padding:0 6px;border-bottom:1px solid var(--line)}\n.cs-pc .tab{height:40px;padding:0 10px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--tx3);display:inline-flex;align-items:center;gap:6px}\n.cs-pc .tab:hover:not(:disabled){color:var(--tx2)}\n.cs-pc .tab.active{border-bottom-color:var(--ac);color:var(--tx);font-weight:600}\n.cs-pc .tab .badge{height:18px}\n.cs-pc .tab .dot,.cs-m .v35m-seg .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ac)}\n.cs-pc .inspector-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 14px 18px;position:relative}\n.cs-pc .inspector-body>fieldset{display:flex;flex-direction:column;gap:14px}\n.cs-pc .inspector .blk{display:flex;flex-direction:column;gap:10px;padding-bottom:14px;border-bottom:1px solid var(--line2)}\n.cs-pc .inspector .blk:last-child{border-bottom:0;padding-bottom:0}\n.cs-pc .bottom{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--sf);border-top:1px solid var(--line)}\n.cs-pc .statusline{display:block;min-width:0;max-width:36%;margin-left:4px;font-size:11.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-pc .statusline.warn{color:var(--warn)}\n.cs-pc .statusline.err{color:var(--danger)}\n.cs-pc .statusline.accent{color:var(--ac)}\n.cs-pc .statusline.busy::before{content:\"\";display:inline-block;width:9px;height:9px;margin-right:6px;vertical-align:-1px;border:1.5px solid var(--line);border-top-color:var(--ac);border-radius:50%;animation:ccspin .8s linear infinite}\n\n/* [모바일 전용] V35 모바일 틀: 위 바 · 미디어 · 빠른 칩 · 세그 탭 · 스크롤 카드 · 아래 실행 바 */\n.cs-m{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);touch-action:manipulation}\n.cs-m .v35m-top{height:calc(50px + env(safe-area-inset-top,0px));flex:0 0 auto;padding:env(safe-area-inset-top,0px) 6px 0;display:flex;align-items:center;gap:4px;background:var(--sf);border-bottom:1px solid var(--line)}\n.cs-m .v35m-top .iconbtn{width:44px;height:44px;flex:0 0 44px;font-size:17px}\n.cs-m .v35m-titles{min-width:0;display:flex;flex-direction:column;line-height:1.25}\n.cs-m .v35m-title{font-size:14px;font-weight:650;white-space:nowrap}\n.cs-m .v35m-sub{font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-m .v35m-dirty{margin-left:4px;font-size:10.5px;font-weight:600;color:var(--ac);white-space:nowrap}\n.cs-m .v35m-dirty.warn{color:var(--warn)}\n.cs-m .comic-quota{height:36px;gap:6px;padding:0 9px;border-radius:9px}\n.cs-m .cq-label,.cs-m .cq-anlas{display:none}\n.cs-m .cq-track{width:28px;height:5px}\n.cs-m .cq-pct{min-width:0;font-size:11px;font-weight:600;color:var(--tx)}\n.cs-m .v35m-media{flex:0 0 auto;background:var(--sf2);border-bottom:1px solid var(--line2)}\n.cs-m .canvas-wrap{height:var(--media-h,min(34dvh,300px))}\n.cs-m .canvas-stage{inset:10px}\n.cs-m .canvas-wrap.has-seg .canvas-stage{top:48px}\n.cs-m .viewseg{top:9px}\n.cs-m .viewseg button{height:30px}\n.cs-m .canvas-tools{opacity:1}\n.cs-m .canvas-tools .iconbtn{width:38px;height:38px}\n.cs-m .board{--gap:5px;border-radius:9px}\n.cs-m .cell{padding:6px;gap:3px;border-width:1px;border-radius:5px}\n.cs-m .cell-no{width:17px;height:17px;flex-basis:17px;font-size:10px}\n.cs-m .cell-shot{font-size:9.5px}\n.cs-m .cell-beat{font-size:10px;line-height:13px;-webkit-line-clamp:3}\n.cs-m .cell-texts,.cs-m .cell-focus{display:none}\n.cs-m .ghost-note{padding:10px 12px}\n.cs-m .ghost-note b{font-size:13px}\n.cs-m .ghost-note small{display:none}\n.cs-m .loading-card small{display:none}\n.cs-m .v35m-error{margin:0 10px 10px;padding:10px 12px;border:1px solid var(--danger);border-radius:10px;background:var(--sf);color:var(--danger);font-size:12px;line-height:18px}\n.cs-m .v35m-quick{display:flex;align-items:center;gap:6px;padding:7px 10px;overflow-x:auto;scrollbar-width:none;background:var(--sf);border-top:1px solid var(--line2)}\n.cs-m .v35m-quick::-webkit-scrollbar{display:none}\n.cs-m .v35m-chipselect{height:34px;max-width:170px;flex:0 0 auto;padding:0 8px;border:1px solid var(--line);border-radius:8px;background:var(--sf2);color:var(--tx2);font-size:11px;outline:none}\n.cs-m .v35m-chipselect.accent{background:var(--soft);border-color:transparent;color:var(--ac);font-weight:650}\n.cs-m .v35m-tabs{flex:0 0 48px;display:flex;padding:7px 10px 5px;background:var(--bg);border-bottom:1px solid var(--line2)}\n.cs-m .v35m-seg{width:100%;display:grid;grid-template-columns:repeat(5,1fr);gap:2px;padding:2px;border:1px solid var(--line);border-radius:10px;background:var(--sf2)}\n.cs-m .v35m-seg button{position:relative;height:32px;border:0;border-radius:8px;background:transparent;color:var(--tx3);font-size:11.5px}\n.cs-m .v35m-seg button.active{background:var(--sf3);color:var(--tx);font-weight:650}\n.cs-m .v35m-seg .dot{position:absolute;top:6px;right:6px;width:5px;height:5px}\n.cs-m .v35m-scroll{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:10px;position:relative}\n.cs-m .v35m-scroll>fieldset{display:flex;flex-direction:column;gap:10px}\n.cs-m .blk{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--sf)}\n.cs-m .lead{padding:0 2px}\n.cs-m .btn{min-height:38px}\n.cs-m .btn.tiny{min-height:32px;height:32px;padding:0 10px;font-size:11.5px}\n.cs-m .locktog{height:32px;padding:0 10px}\n.cs-m .input,.cs-m .select{height:44px;font-size:13px}\n.cs-m .grid3 .select{height:44px;font-size:12px;padding:0 4px 0 8px}\n.cs-m .ta{font-size:13px;line-height:20px}\n.cs-m .ta.mono{font:12px/19px var(--mono)}\n.cs-m .ta.editor{min-height:280px}\n.cs-m .grid2.stack{grid-template-columns:1fr}\n.cs-m .slotline{min-height:42px}\n.cs-m .chip{min-height:40px}\n.cs-m .row2 .btn{height:44px}\n.cs-m .v35m-reason{padding:7px 12px;background:var(--sf);border-top:1px solid var(--line2);font-size:11.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.cs-m .v35m-reason.warn{color:var(--warn)}\n.cs-m .v35m-reason.err{color:var(--danger)}\n.cs-m .v35m-reason.accent{color:var(--ac)}\n.cs-m .v35m-action{flex:0 0 auto;display:flex;align-items:center;gap:7px;padding:8px 10px max(10px,env(safe-area-inset-bottom,0px));background:var(--sf);border-top:1px solid var(--line)}\n.cs-m .v35m-action .btn{height:44px;min-width:44px;border-radius:10px}\n.cs-m .v35m-action .btn.primary{flex:1}\n.cs-m .v35m-action .btn.wide{flex:1}\n.cs-m.keyboard-open .v35m-media{display:none}\n\n/* Viewport adaptations and focus/overflow support for the live popup. */\n:host(.v35-dark){--page:#0a0b0f;--cell:#14161b;color-scheme:dark}\n:host(.v35-light){--page:#fff;--cell:#f8f9fb;color-scheme:light}\n.cs .canvas{max-width:100%;max-height:100%}\n.cs .comic-brand-icon{display:block;flex:0 0 18px;width:18px;height:18px;color:var(--tx2)}\n.cs-m .v35m-title{display:flex;align-items:center;gap:5px}\n.cs .board{grid-template-columns:minmax(0,1fr)}\n.cs-pc .film{overflow-x:auto}.cs-pc .pchips{max-width:100%}\n.cs-pc .bottom{height:auto;min-height:52px;flex-basis:auto;flex-wrap:wrap;padding:8px 10px}\n.cs-pc .statusline{flex:1 1 100px;max-width:24%}\n.cs .canvas-error{max-height:35%;overflow:auto;white-space:pre-wrap}\n.cs-m{height:var(--cc-viewport-height,100dvh);inset:var(--cc-viewport-top,0px) 0 auto}\n.cs-m .v35m-error{max-height:100px;overflow:auto;white-space:pre-wrap}\n.cs-m .v35m-top .comic-quota{flex-shrink:0}\n.cs-m .v35m-dirty{max-width:74px;overflow:hidden;text-overflow:ellipsis}\n.cs-m .v35m-reason{max-height:64px;overflow:auto;white-space:normal;flex-shrink:0}\n.cs-m .v35m-action{gap:5px}.cs-m .v35m-action .btn{padding:0 8px;font-size:12px}\n@media(max-width:1200px){.cs-pc .v35-brand small,.cs-pc .cq-label,.cs-pc .cq-anlas{display:none}.cs-pc .studio{grid-template-columns:44px minmax(0,1fr) 360px}.cs-pc .studio.panel{grid-template-columns:44px minmax(0,1fr) 360px;position:relative}.cs-pc .context-panel{position:absolute;left:44px;top:0;bottom:0;width:min(320px,calc(100% - 44px));z-index:8;box-shadow:var(--shadow)}.cs-pc .bottom #cc-defaults{font-size:11px}.cs-pc .film-meta{display:none}}\n@media(max-height:650px){.cs-m .canvas-wrap{--media-h:22dvh}.cs-pc .veil{padding:12px}}\n@media(max-width:360px){.cs-m .cq-track,.cs-m .v35m-dirty{display:none}.cs-m .v35m-top .iconbtn{width:38px;flex-basis:38px}}\n"};
     })();
-    function cspComicInstructionsHtml() {
-        const g=getGlobalSettings();
-        return `<p class="muted">만화 전용 지침이야. 삽화 지침과 독립적으로 저장되고, 두 지침을 합쳐 분석 API에 한 번 요청해. JSON 출력 계약은 코드가 따로 붙여줘.</p><label>만화 디렉터 지침<textarea id="cc-director" rows="18">${escapeHtml(g.comicDirectorInstruction||CSP_COMIC_DIRECTOR)}</textarea></label><label>NAI V5 만화 작성 지침<textarea id="cc-renderer" rows="14">${escapeHtml(g.comicRendererInstruction||CSP_COMIC_RENDERER)}</textarea></label><div class="row"><button id="cc-save-instructions">지침 저장</button><button id="cc-reset-instructions">만화 기본 지침 복원</button></div>`;
+    function cspComicInstructionsHtml(g) {
+        return `<p class="muted">만화 전용 지침입니다. 삽화 지침과 독립적으로 저장되고, 두 지침을 합쳐 분석 API에 한 번 요청합니다. JSON 출력 형식은 자동으로 추가됩니다.</p><label>만화 디렉터 지침<textarea id="cc-director" rows="18">${escapeHtml(g.comicDirectorInstruction||CSP_COMIC_DIRECTOR)}</textarea></label><label>노벨AI V5 만화 작성 지침<textarea id="cc-renderer" rows="14">${escapeHtml(g.comicRendererInstruction||CSP_COMIC_RENDERER)}</textarea></label><div class="row"><button id="cc-save-instructions">지침 저장</button><button id="cc-reset-instructions">만화 기본 지침 복원</button></div>`;
     }
     function cspComicSharedThemeCss() {
         // v35 스타일시트는 고정 문자열이고 테마 전환은 :host 클래스만 바꾸므로 한 번만 추출한다.
@@ -14339,7 +14828,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
     }
     function cspComicQuotaHtml(s) {
         if(!isNaiV5Model(s.generation.model))return '';
-        return '<button type="button" class="comic-quota" id="cc-quota" title="NAI 할당량과 Anlas 새로고침"><span class="cq-label">V5 할당량</span><span class="cq-track" role="progressbar" aria-label="NAI V5 남은 할당량" aria-valuemin="0" aria-valuemax="100"><i class="cq-fill"></i></span><b class="cq-pct">…</b><span class="cq-anlas">Anlas …</span></button>';
+        return '<button type="button" class="comic-quota" id="cc-quota" title="노벨AI 할당량과 안라스 새로고침"><span class="cq-label">V5 할당량</span><span class="cq-track" role="progressbar" aria-label="노벨AI V5 남은 할당량" aria-valuemin="0" aria-valuemax="100"><i class="cq-fill"></i></span><b class="cq-pct">…</b><span class="cq-anlas">안라스 …</span></button>';
     }
     function cspComicPaintQuota(s) {
         if(cspComicSession!==s)return;
@@ -14354,11 +14843,11 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         el.classList.toggle('is-empty',known&&percent===0);
         el.disabled=!!s.comicQuotaRequest;el.setAttribute('aria-busy',String(!!s.comicQuotaRequest));
         if(connected&&known&&!s.comicQuotaError)track.setAttribute('aria-valuenow',String(percent));else track.removeAttribute('aria-valuenow');
-        if(!connected){pct.textContent='미연결';anlas.textContent='NAI 토큰 필요';el.title='설정에서 NAI 토큰을 입력해줘.';return;}
+        if(!connected){pct.textContent='미연결';anlas.textContent='노벨AI 인증 토큰 필요';el.title='설정에서 노벨AI 인증 토큰을 입력해 주세요.';return;}
         if(s.comicQuotaError){pct.textContent='조회 실패';anlas.textContent=account?'마지막 조회값':'';el.title=s.comicQuotaError+' · 눌러서 다시 조회';return;}
         pct.textContent=known?Math.round(percent)+'%':quota.status==='not_applicable'?'없음':s.comicQuotaRequest?'확인 중':'확인 불가';
-        anlas.textContent=account?'Anlas '+Number(account.total||0).toLocaleString():'Anlas …';
-        el.title=(known?`V5 남은 할당량 ${Math.round(percent)}%`:quota.status==='not_applicable'?'현재 구독의 V5 할당량 없음':'V5 할당량 확인 중')+(account?` · Anlas ${Number(account.total||0).toLocaleString()}`:'')+' · 클릭해서 새로고침';
+        anlas.textContent=account?'안라스 '+Number(account.total||0).toLocaleString():'안라스 …';
+        el.title=(known?`V5 남은 할당량 ${Math.round(percent)}%`:quota.status==='not_applicable'?'현재 구독의 V5 할당량 없음':'V5 할당량 확인 중')+(account?` · 안라스 ${Number(account.total||0).toLocaleString()}`:'')+' · 클릭해서 새로고침';
     }
     async function cspComicRefreshQuota(s,{force=false}={}) {
         if(cspComicSession!==s||!cspComicHost||!isNaiV5Model(s.generation.model))return;
@@ -14401,7 +14890,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
                 if (!s?.mixer || info.roomId !== s.roomId || info.messageKey !== s.messageKey) return;
                 if (info.projectId === s.mixer.project?.id && Number(info.modifiedAt || 0) > Number(s.mixer.project?.modifiedAt || 0)) {
                     s.mixer.remoteChanged = true;
-                    s.notice = '다른 탭에서 이 컷 편집 프로젝트가 변경됐어. 저장 전 새로 불러오기를 권장해.';
+                    s.notice = '다른 탭에서 이 컷 편집 프로젝트가 변경되었습니다. 저장 전 새로 불러오기를 권장합니다.';
                     if (!s.busy) cspComicRender(s);
                 }
             };
@@ -14678,7 +15167,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         const m=s.mixer;if(!m||!source||!region)return;
         let target=m.project.cuts.find(c=>c.id===(targetId||m.selectedCutId));
         if(!target)target=m.project.cuts.find(c=>!c.sourceId)||m.project.cuts[0];
-        if(!target){s.error='먼저 최종 컷 수를 지정해 슬롯을 만들어줘.';cspComicRender(s);return;}
+        if(!target){s.error='먼저 최종 컷 수를 지정해 슬롯을 만들어 주세요.';cspComicRender(s);return;}
         const requestedCrop={x:Number(region.x||0),y:Number(region.y||0),w:Number(region.w||1),h:Number(region.h||1)},pixels=cspMixerResolveCropPixels(requestedCrop,source.width,source.height),crop=pixels.normalized,cropPixels={x:pixels.x,y:pixels.y,w:pixels.w,h:pixels.h,sourceWidth:pixels.sourceWidth,sourceHeight:pixels.sourceHeight};
         cspMixerCropAudit('selection',{source,pixels,extra:{requestedNormalized:requestedCrop,effectiveNormalized:crop}});
         cspMixerMutate(s,p=>{const slot=p.cuts.find(c=>c.id===target.id);if(!slot)return;Object.assign(slot,{sourceId:source.id,sourceImageId:source.imageId,sourceCreatedAt:source.createdAt,sourceCutIndex:region.index==='full'?-1:Number(region.index||0),crop,cropPixels,fit:'cover',zoom:1,offsetX:0,offsetY:0,imageScale:null,imageOffsetXPx:null,imageOffsetYPx:null,label:`${source.label||'생성 결과'} · ${region.index==='full'?'원본 전체':Number(region.index||0)+1+'컷'}`});cspMixerCropAudit('stored-assignment',{cut:slot,source,pixels});m.selectedCutId=slot.id;m.mobilePane='canvas'});
@@ -14757,7 +15246,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         m.project = clean; m.dirty = false; m.remoteChanged = false;
         m.projects = [clean, ...m.projects.filter(x => x.id !== clean.id)].sort((a,b) => b.modifiedAt - a.modifiedAt);
         try { cspMixerGetChannel()?.postMessage({ roomId:s.roomId,messageKey:s.messageKey,projectId:clean.id,modifiedAt:clean.modifiedAt }); } catch (_) {}
-        if (!silent) s.notice = '컷 편집 프로젝트를 저장했어.';
+        if (!silent) s.notice = '컷 편집 프로젝트를 저장했습니다.';
         return clean;
     }
 
@@ -14782,7 +15271,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
                 mobilePane: 'library', undo: [], redo: [], dirty: false, rendering: false,
                 splitSelection: -1, remoteChanged: false, loadErrors: []
             };
-            s.notice = sources.length ? `${sources.length}개의 생성 결과를 불러왔어.` : '이 씬의 만화 생성 결과가 아직 없어.';
+            s.notice = sources.length ? `${sources.length}개의 생성 결과를 불러왔습니다.` : '이 씬의 만화 생성 결과가 아직 없습니다.';
             cspMixerGetChannel();
         } catch (err) {
             s.error = `컷 믹서 열기 실패: ${err.message || err}`;
@@ -14856,13 +15345,13 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
 
     async function cspMixerRenderToDataUrl(s) {
         const m = s.mixer, project = m.project, layout = cspMixerPlacements(project);
-        if (!project.cuts.length) throw new Error('캔버스에 컷을 하나 이상 추가해줘.');
+        if (!project.cuts.length) throw new Error('캔버스에 컷을 하나 이상 추가해 주세요.');
         const emptyIndex=project.cuts.findIndex(c=>!c.sourceId);
-        if(emptyIndex>=0)throw new Error(`${emptyIndex+1}번 슬롯이 비어 있어요. 보관함에서 이미지를 배정해줘.`);
+        if(emptyIndex>=0)throw new Error(`${emptyIndex+1}번 슬롯이 비어 있어요. 보관함에서 이미지를 배정해 주세요.`);
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(layout.width));
         canvas.height = Math.max(1, Math.round(layout.height));
-        if (canvas.width * canvas.height > 55_000_000) throw new Error('최종 페이지가 너무 커요. 너비나 컷 높이를 줄여줘.');
+        if (canvas.width * canvas.height > 55_000_000) throw new Error('최종 페이지가 너무 커요. 너비나 컷 높이를 줄여 주세요.');
         const ctx = canvas.getContext('2d');
         ctx.fillStyle = project.page.background; ctx.fillRect(0, 0, layout.width, layout.height);
         const sources = new Map(m.sources.map(source => [source.id, source]));
@@ -14894,15 +15383,15 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
     }
 
     async function cspMixerCommitComposite(s, rendered) {
-        if (s.roomId !== getRoomId()) throw new Error('대화방이 바뀌었어요. 원래 방에서 다시 적용해줘.');
+        if (s.roomId !== getRoomId()) throw new Error('대화방이 바뀌었어요. 원래 방에서 다시 적용해 주세요.');
         const records = getSceneRecords(s.roomId);
         const record = normalizeSceneRecordHistory(records[s.messageKey], s.messageKey);
         if (!record) throw new Error('적용할 씬 이미지 기록을 찾지 못했어요.');
-        if (isSceneHistoryFull(record)) throw new Error(`이미지 기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 기존 기록 하나를 삭제한 뒤 적용해줘.`);
         const imageId = `${cspMixerId('csp-mixer-render')}-image`;
         await putStoredImage(imageId, rendered.dataUrl);
         const item = {
             imageId, createdAt: Date.now(), outputKind: 'comic-mix',
+            placementAnchor: getCurrentHistoryItem(record)?.placementAnchor,
             paragraphIndex: getCurrentHistoryItem(record)?.paragraphIndex ?? record.plan?.insertAfterParagraph ?? record.paragraphIndex,
             mixerProjectId: s.mixer.project.id, mixerRenderId: imageId,
             promptArchiveId: getCurrentPromptArchiveId(record) || record.promptArchiveId || ''
@@ -14933,10 +15422,10 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
             const rendered = await cspMixerRenderToDataUrl(s);
             if (action === 'apply') {
                 await cspMixerCommitComposite(s, rendered);
-                s.notice = `편집본 ${rendered.width}×${rendered.height}px을 이 씬의 채팅 이미지에 적용했어.`;
+                s.notice = `편집본 ${rendered.width}×${rendered.height}px을 이 씬의 채팅 이미지에 적용했습니다.`;
             } else {
                 cspMixerDownload(rendered.dataUrl, m.project.name);
-                s.notice = `PNG ${rendered.width}×${rendered.height}px을 내보냈어.`;
+                s.notice = `PNG ${rendered.width}×${rendered.height}px을 내보냈습니다.`;
             }
         } catch (err) { s.error = String(err.message || err); }
         finally { m.rendering = false; s.busy = false; if (cspComicSession === s) cspComicRender(s); }
@@ -14944,11 +15433,11 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
 
     function cspMixerSourceHtml(s) {
         const m = s.mixer, selected = m.sources.find(x => x.id === m.selectedSourceId) || m.sources[0];
-        const list = m.sources.length ? m.sources.map((source, i) => `<button type="button" draggable="true" class="mix-source ${source.id===selected?.id?'on':''}" data-mix-source="${escapeHtml(source.id)}" data-mix-source-drag="${escapeHtml(source.id)}"><img data-mix-source-thumb="${escapeHtml(source.id)}" alt=""><span><b>생성 #${m.sources.length-i}</b><small>${escapeHtml(formatGalleryDate(source.createdAt) || '')} · ${source.width||'?'}×${source.height||'?'}</small><small>드래그: 원본 전체 배정</small>${source.missing?'<em>원본 누락</em>':''}</span></button>`).join('') : '<div class="empty-mini"><b>보관된 만화가 없어</b><span>이 씬에서 만화를 생성하면 원본을 별도 보관해.</span></div>';
+        const list = m.sources.length ? m.sources.map((source, i) => `<button type="button" draggable="true" class="mix-source ${source.id===selected?.id?'on':''}" data-mix-source="${escapeHtml(source.id)}" data-mix-source-drag="${escapeHtml(source.id)}"><img data-mix-source-thumb="${escapeHtml(source.id)}" alt=""><span><b>생성 #${m.sources.length-i}</b><small>${escapeHtml(formatGalleryDate(source.createdAt) || '')} · ${source.width||'?'}×${source.height||'?'}</small><small>드래그: 원본 전체 배정</small>${source.missing?'<em>원본 누락</em>':''}</span></button>`).join('') : '<div class="empty-mini"><b>보관된 만화가 없습니다</b><span>이 씬에서 만화를 생성하면 원본을 별도 보관합니다.</span></div>';
         if (!selected) return `<div class="mix-library-list">${list}</div>`;
         const splits = (selected.splits || []).map((v,i) => `<button type="button" class="mix-split-line ${m.splitSelection===i?'on':''}" style="top:${(v*100).toFixed(3)}%" data-mix-split="${i}" title="드래그해서 분리선 이동"><span>${i+1}</span></button>`).join('');
-        const regions = `<button type="button" draggable="true" class="mix-cut-add" data-mix-whole="${escapeHtml(selected.id)}" data-mix-source-drag="${escapeHtml(selected.id)}"><span class="mix-cut-thumb"><img data-mix-source-thumb="${escapeHtml(selected.id)}" alt="원본 전체"></span><b>원본 전체 배정</b><small>${selected.width}×${selected.height}px · 클릭/드래그</small></button>`+cspMixerRegions(selected).map((r,i) => `<button type="button" draggable="true" class="mix-cut-add" data-mix-add-cut="${i}" data-mix-region-drag="${escapeHtml(selected.id)}:${i}"><span class="mix-cut-thumb"><img data-mix-region-thumb="${escapeHtml(selected.id)}:${i}" alt="${i+1}컷"></span><b>${i+1}컷 배정</b><small>${Math.round(r.y*100)}–${Math.round((r.y+r.h)*100)}% · 클릭/드래그</small></button>`).join('');
-        return `<div class="mix-library-list">${list}</div><div class="mix-split-editor"><div class="mix-section-head"><b>자동/수동 분리</b><span class="grow"></span><button class="btn tiny" id="mix-auto-split">자동 감지</button><button class="btn tiny" id="mix-add-split">선 추가</button><button class="btn tiny danger" id="mix-delete-split" ${m.splitSelection<0?'disabled':''}>선 삭제</button><button class="btn tiny" id="mix-reset-split">전체 1컷</button></div><div class="mix-original"><img data-mix-source-image="${escapeHtml(selected.id)}" alt="분리할 원본">${splits}</div><p class="help">분리선을 드래그해 조정해. 선 추가는 가장 넓은 영역의 가운데에 넣어.</p></div><div class="mix-cut-shelf">${regions}</div>`;
+        const regions = `<button type="button" draggable="true" class="mix-cut-add" data-mix-whole="${escapeHtml(selected.id)}" data-mix-source-drag="${escapeHtml(selected.id)}"><span class="mix-cut-thumb"><img data-mix-source-thumb="${escapeHtml(selected.id)}" alt="원본 전체"></span><b>원본 전체 배정</b><small>${selected.width}×${selected.height}px · 눌러서 선택하거나 끌어서 이동</small></button>`+cspMixerRegions(selected).map((r,i) => `<button type="button" draggable="true" class="mix-cut-add" data-mix-add-cut="${i}" data-mix-region-drag="${escapeHtml(selected.id)}:${i}"><span class="mix-cut-thumb"><img data-mix-region-thumb="${escapeHtml(selected.id)}:${i}" alt="${i+1}컷"></span><b>${i+1}컷 배정</b><small>${Math.round(r.y*100)}–${Math.round((r.y+r.h)*100)}% · 눌러서 선택하거나 끌어서 이동</small></button>`).join('');
+        return `<div class="mix-library-list">${list}</div><div class="mix-split-editor"><div class="mix-section-head"><b>자동/수동 분리</b><span class="grow"></span><button class="btn tiny" id="mix-auto-split">자동 감지</button><button class="btn tiny" id="mix-add-split">선 추가</button><button class="btn tiny danger" id="mix-delete-split" ${m.splitSelection<0?'disabled':''}>선 삭제</button><button class="btn tiny" id="mix-reset-split">전체 1컷</button></div><div class="mix-original"><img data-mix-source-image="${escapeHtml(selected.id)}" alt="분리할 원본">${splits}</div><p class="help">분리선을 드래그해 조정하세요. 선 추가는 가장 넓은 영역의 가운데에 넣습니다.</p></div><div class="mix-cut-shelf">${regions}</div>`;
     }
 
     function cspMixerResizeDimensions(cut,direction,deltaX,deltaY,maxWidth=4096){
@@ -14968,7 +15457,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
 
     function cspMixerCanvasHtml(s) {
         const m=s.mixer,p=m.project,layout=p.page.layout,previewLayout=cspMixerPlacements(p);
-        if(!p.cuts.length)return '<div class="mix-canvas-empty"><b>최종 컷 수를 먼저 지정해줘</b><span>빈 슬롯을 만든 뒤 보관함 이미지를 배정할 수 있어.</span></div>';
+        if(!p.cuts.length)return '<div class="mix-canvas-empty"><b>최종 컷 수를 먼저 지정해 주세요</b><span>빈 슬롯을 만든 뒤 보관함 이미지를 배정할 수 있습니다.</span></div>';
         const innerW=Math.max(1,p.page.width-p.page.padding*2),columns=layout==='grid3'?3:2,cellW=(innerW-p.page.gap*(columns-1))/columns;
         const items=p.cuts.map((cut,i)=>{
             const placement=previewLayout.placements[i]||{x:0,y:0,w:cut.width,h:cut.height},base=layout==='vertical'||layout==='free'||(layout==='asymmetric'&&i===0)?innerW:cellW,wPct=Math.max(.5,Math.min(100,placement.w/base*100)),source=m.sources.find(x=>x.id===cut.sourceId),scale=cspMixerCutScaleInfo(p,cut,source),badge=scale&&scale.scale>1.0001?`<span class="mix-scale-badge">${scale.scale.toFixed(2)}× 확대</span>`:'';
@@ -14983,18 +15472,18 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
     function cspMixerPropertiesHtmlRaw(s) {
         const m=s.mixer,p=m.project,c=p.cuts.find(x=>x.id===m.selectedCutId);
         const page=`<section class="blk"><div class="blk-title">페이지</div><div class="field"><label>레이아웃</label><select class="select" id="mix-layout"><option value="vertical" ${p.page.layout==='vertical'?'selected':''}>세로 1열 웹툰</option><option value="grid2" ${p.page.layout==='grid2'?'selected':''}>가로 2분할</option><option value="grid3" ${p.page.layout==='grid3'?'selected':''}>가로 3분할</option><option value="asymmetric" ${p.page.layout==='asymmetric'?'selected':''}>비대칭 (첫 컷 넓게)</option><option value="free" ${p.page.layout==='free'?'selected':''}>자유형</option></select></div><div class="grid2"><div class="field"><label>페이지 너비</label><input class="input" id="mix-page-width" type="number" min="320" max="4096" value="${p.page.width}"></div><div class="field"><label>자유형 높이</label><input class="input" id="mix-page-height" type="number" min="320" max="8192" value="${p.page.height}" ${p.page.layout==='free'?'':'disabled'}></div><div class="field"><label>컷 간격</label><input class="input" id="mix-page-gap" type="number" min="0" max="100" value="${p.page.gap}"></div><div class="field"><label>바깥 여백</label><input class="input" id="mix-page-padding" type="number" min="0" max="200" value="${p.page.padding}"></div><div class="field"><label>배경색</label><input class="input color" id="mix-page-bg" type="color" value="${p.page.background}"></div><div class="field"><label>기본 테두리</label><input class="input" id="mix-page-border" type="number" min="0" max="40" value="${p.page.borderWidth}"></div></div></section>`;
-        if(!c)return page+'<div class="empty-mini"><b>컷을 선택해줘</b><span>크기와 크롭 속성을 여기서 바꿀 수 있어.</span></div>';
+        if(!c)return page+'<div class="empty-mini"><b>컷을 선택해 주세요</b><span>크기와 크롭 속성을 여기서 바꿀 수 있습니다.</span></div>';
         const crop=c.crop;
-        return `${page}<section class="blk"><div class="blk-title">선택한 컷 <span class="badge accent">${escapeHtml(c.label||'컷')}</span></div><div class="row2"><button class="btn" id="mix-duplicate-cut">⧉ 복제</button><button class="btn danger" id="mix-delete-cut">삭제</button></div><div class="grid2"><div class="field"><label>컷 높이</label><input class="input" id="mix-cut-height" type="number" min="80" max="2400" value="${c.height}"></div><div class="field"><label>컷 너비 %</label><input class="input" id="mix-cut-width" type="number" min="20" max="100" value="${c.widthPct}"></div></div><div class="field"><label>이미지 배치</label><select class="select" id="mix-cut-fit"><option value="contain" ${c.fit==='contain'?'selected':''}>비율 유지</option><option value="cover" ${c.fit==='cover'?'selected':''}>채우기</option><option value="manual" ${c.fit==='manual'?'selected':''}>수동 크롭</option></select></div><div class="grid2"><div class="field"><label>확대 ${c.zoom.toFixed(2)}×</label><input id="mix-cut-zoom" type="range" min="0.25" max="5" step="0.05" value="${c.zoom}"></div><div class="field"><label>테두리</label><input class="input" id="mix-cut-border" type="number" min="0" max="40" value="${c.borderWidth==null?p.page.borderWidth:c.borderWidth}"></div><div class="field"><label>가로 이동</label><input id="mix-cut-offset-x" type="range" min="-200" max="200" value="${c.offsetX}"></div><div class="field"><label>세로 이동</label><input id="mix-cut-offset-y" type="range" min="-200" max="200" value="${c.offsetY}"></div></div><details class="fold"><summary class="slotline"><b>원본 크롭 영역</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>X %</label><input class="input" id="mix-crop-x" type="number" min="0" max="99" step="0.1" value="${(crop.x*100).toFixed(1)}"></div><div class="field"><label>Y %</label><input class="input" id="mix-crop-y" type="number" min="0" max="99" step="0.1" value="${(crop.y*100).toFixed(1)}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-crop-w" type="number" min="1" max="100" step="0.1" value="${(crop.w*100).toFixed(1)}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-crop-h" type="number" min="1" max="100" step="0.1" value="${(crop.h*100).toFixed(1)}"></div></div></details>${p.page.layout==='free'?`<details class="fold" open><summary class="slotline"><b>자유형 위치/크기</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>X %</label><input class="input" id="mix-free-x" type="number" min="0" max="100" value="${c.xPct}"></div><div class="field"><label>Y %</label><input class="input" id="mix-free-y" type="number" min="0" max="100" value="${c.yPct}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-free-w" type="number" min="5" max="100" value="${c.freeWidthPct}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-free-h" type="number" min="5" max="100" value="${c.freeHeightPct}"></div></div></details>`:''}</section>`;
+        return `${page}<section class="blk"><div class="blk-title">선택한 컷 <span class="badge accent">${escapeHtml(c.label||'컷')}</span></div><div class="row2"><button class="btn" id="mix-duplicate-cut">⧉ 복제</button><button class="btn danger" id="mix-delete-cut">삭제</button></div><div class="grid2"><div class="field"><label>컷 높이</label><input class="input" id="mix-cut-height" type="number" min="80" max="2400" value="${c.height}"></div><div class="field"><label>컷 너비 %</label><input class="input" id="mix-cut-width" type="number" min="20" max="100" value="${c.widthPct}"></div></div><div class="field"><label>이미지 배치</label><select class="select" id="mix-cut-fit"><option value="contain" ${c.fit==='contain'?'selected':''}>비율 유지</option><option value="cover" ${c.fit==='cover'?'selected':''}>채우기</option><option value="manual" ${c.fit==='manual'?'selected':''}>수동 크롭</option></select></div><div class="grid2"><div class="field"><label>확대 ${c.zoom.toFixed(2)}×</label><input id="mix-cut-zoom" type="range" min="0.25" max="5" step="0.05" value="${c.zoom}"></div><div class="field"><label>테두리</label><input class="input" id="mix-cut-border" type="number" min="0" max="40" value="${c.borderWidth==null?p.page.borderWidth:c.borderWidth}"></div><div class="field"><label>가로 이동</label><input id="mix-cut-offset-x" type="range" min="-200" max="200" value="${c.offsetX}"></div><div class="field"><label>세로 이동</label><input id="mix-cut-offset-y" type="range" min="-200" max="200" value="${c.offsetY}"></div></div><details class="fold"><summary class="slotline"><b>원본 크롭 영역</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>가로 위치 (%)</label><input class="input" id="mix-crop-x" type="number" min="0" max="99" step="0.1" value="${(crop.x*100).toFixed(1)}"></div><div class="field"><label>세로 위치 (%)</label><input class="input" id="mix-crop-y" type="number" min="0" max="99" step="0.1" value="${(crop.y*100).toFixed(1)}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-crop-w" type="number" min="1" max="100" step="0.1" value="${(crop.w*100).toFixed(1)}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-crop-h" type="number" min="1" max="100" step="0.1" value="${(crop.h*100).toFixed(1)}"></div></div></details>${p.page.layout==='free'?`<details class="fold" open><summary class="slotline"><b>자유형 위치/크기</b><span class="grow"></span><span class="chev"></span></summary><div class="foldbody grid2"><div class="field"><label>가로 위치 (%)</label><input class="input" id="mix-free-x" type="number" min="0" max="100" value="${c.xPct}"></div><div class="field"><label>세로 위치 (%)</label><input class="input" id="mix-free-y" type="number" min="0" max="100" value="${c.yPct}"></div><div class="field"><label>너비 %</label><input class="input" id="mix-free-w" type="number" min="5" max="100" value="${c.freeWidthPct}"></div><div class="field"><label>높이 %</label><input class="input" id="mix-free-h" type="number" min="5" max="100" value="${c.freeHeightPct}"></div></div></details>`:''}</section>`;
     }
 
     function cspMixerPropertiesHtml(s){let html=cspMixerPropertiesHtmlRaw(s);for(const id of ['mix-page-gap','mix-cut-width','mix-cut-height','mix-free-w','mix-free-h'])html=html.replace(new RegExp(`<div class="field"><label>[^<]*</label><input[^>]*id="${id}"[^>]*></div>`,'g'),'');return html.replace(/<div class="grid2"><\/div>/g,'')}
 
     function cspMixerTopHtml(s,mobile=false){const m=s.mixer,p=m.project;return `<div class="${mobile?'mix-mobile-top':'v35-top'}"><button type="button" class="iconbtn" id="mix-back" title="콘티로 돌아가기">←</button><input class="mix-project-name" id="mix-project-name" maxlength="80" value="${escapeHtml(p.name)}" aria-label="프로젝트 이름"><select class="select q mix-project-select" id="mix-project-select" aria-label="저장 프로젝트">${m.projects.length?m.projects.map(x=>`<option value="${escapeHtml(x.id)}" ${x.id===p.id?'selected':''}>${escapeHtml(x.name)} · ${escapeHtml(formatGalleryDate(x.modifiedAt))}</option>`).join(''):'<option value="">새 프로젝트</option>'}</select><button class="btn" id="mix-new" title="새 프로젝트">＋ 새로</button><span class="grow"></span><button class="iconbtn" id="mix-undo" ${m.undo.length?'':'disabled'} title="실행 취소">↶</button><button class="iconbtn" id="mix-redo" ${m.redo.length?'':'disabled'} title="다시 실행">↷</button><button class="btn ${m.dirty?'primary':''}" id="mix-save">${m.dirty?'● 저장':'저장됨'}</button><button type="button" class="iconbtn close" id="cc-close" aria-label="닫기">×</button></div>`}
 
-    function cspMixerPcHtml(s){const m=s.mixer;return `<div class="veil"><div class="v35-app mix-app" role="dialog" aria-modal="true" aria-label="만화 컷 편집">${cspMixerTopHtml(s)}${m.remoteChanged?'<div class="mix-remote-warning">다른 탭에서 변경됨 · 프로젝트 목록에서 다시 불러오면 현재 미저장 변경은 사라져.</div>':''}<div class="mix-workspace"><aside class="mix-library" data-scroll="mix-library"><div class="mix-pane-title">씬 생성 결과 · 컷 보관함 <span class="badge">${m.sources.length}</span></div>${cspMixerSourceHtml(s)}</aside><main class="mix-center"><div class="mix-pane-title">편집 캔버스 <span class="help">드래그 또는 ↑↓로 순서 변경</span></div><div class="mix-canvas-scroll" data-scroll="mix-canvas">${cspMixerCanvasHtml(s)}</div></main><aside class="mix-properties" data-scroll="mix-properties"><div class="mix-pane-title">속성</div>${cspMixerPropertiesHtml(s)}</aside></div><div class="bottom mix-bottom"><span class="statusline ${s.error?'err':''}">${escapeHtml(s.error||s.notice||'')}</span><div class="grow"></div><button class="btn" id="mix-export" ${m.project.cuts.length?'':'disabled'}>PNG 내보내기</button><button class="btn primary" id="mix-apply" ${m.project.cuts.length?'':'disabled'}>채팅에 적용</button></div></div></div>`}
+    function cspMixerPcHtml(s){const m=s.mixer;return `<div class="veil"><div class="v35-app mix-app" role="dialog" aria-modal="true" aria-label="만화 컷 편집">${cspMixerTopHtml(s)}${m.remoteChanged?'<div class="mix-remote-warning">다른 탭에서 변경됨 · 프로젝트 목록에서 다시 불러오면 현재 미저장 변경은 사라집니다.</div>':''}<div class="mix-workspace"><aside class="mix-library" data-scroll="mix-library"><div class="mix-pane-title">씬 생성 결과 · 컷 보관함 <span class="badge">${m.sources.length}</span></div>${cspMixerSourceHtml(s)}</aside><main class="mix-center"><div class="mix-pane-title">편집 캔버스 <span class="help">드래그 또는 ↑↓로 순서 변경</span></div><div class="mix-canvas-scroll" data-scroll="mix-canvas">${cspMixerCanvasHtml(s)}</div></main><aside class="mix-properties" data-scroll="mix-properties"><div class="mix-pane-title">속성</div>${cspMixerPropertiesHtml(s)}</aside></div><div class="bottom mix-bottom"><span class="statusline ${s.error?'err':''}">${escapeHtml(s.error||s.notice||'')}</span><div class="grow"></div><button class="btn" id="mix-export" ${m.project.cuts.length?'':'disabled'}>PNG 내보내기</button><button class="btn primary" id="mix-apply" ${m.project.cuts.length?'':'disabled'}>채팅에 적용</button></div></div></div>`}
 
-    function cspMixerMobileHtml(s){const m=s.mixer,pane=m.mobilePane||'library';const body=pane==='library'?cspMixerSourceHtml(s):pane==='canvas'?cspMixerCanvasHtml(s):cspMixerPropertiesHtml(s);return `<div class="mix-mobile">${cspMixerTopHtml(s,true)}<div class="mix-mobile-tabs"><button data-mix-pane="library" class="${pane==='library'?'on':''}">보관함</button><button data-mix-pane="canvas" class="${pane==='canvas'?'on':''}">캔버스 <span>${m.project.cuts.length}</span></button><button data-mix-pane="properties" class="${pane==='properties'?'on':''}">속성</button></div><div class="mix-mobile-body ${pane}" data-scroll="mix-mobile">${body}</div>${s.error?`<div class="v35m-error">${escapeHtml(s.error)}</div>`:''}<div class="mix-mobile-actions"><button class="btn" id="mix-export" ${m.project.cuts.length?'':'disabled'}>PNG</button><button class="btn primary" id="mix-apply" ${m.project.cuts.length?'':'disabled'}>채팅에 적용</button></div></div>`}
+    function cspMixerMobileHtml(s){const m=s.mixer,pane=m.mobilePane||'library';const body=pane==='library'?cspMixerSourceHtml(s):pane==='canvas'?cspMixerCanvasHtml(s):cspMixerPropertiesHtml(s);return `<div class="mix-mobile">${cspMixerTopHtml(s,true)}<div class="mix-mobile-tabs"><button data-mix-pane="library" class="${pane==='library'?'on':''}">보관함</button><button data-mix-pane="canvas" class="${pane==='canvas'?'on':''}">캔버스 <span>${m.project.cuts.length}</span></button><button data-mix-pane="properties" class="${pane==='properties'?'on':''}">속성</button></div><div class="mix-mobile-body ${pane}" data-scroll="mix-mobile">${body}</div>${s.error?`<div class="v35m-error">${escapeHtml(s.error)}</div>`:''}<div class="mix-mobile-actions"><button class="btn" id="mix-export" ${m.project.cuts.length?'':'disabled'}>이미지 저장</button><button class="btn primary" id="mix-apply" ${m.project.cuts.length?'':'disabled'}>채팅에 적용</button></div></div>`}
 
     function cspMixerCss(){return `
 .mix-app{width:min(100%,1560px)!important;height:min(100%,920px)!important}.mix-project-name{width:min(300px,28vw);height:30px;padding:0 9px;border:1px solid var(--line);border-radius:var(--r1);background:var(--sf2)}.mix-project-select{max-width:240px}.mix-workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,320px) minmax(360px,1fr) minmax(280px,340px)}.mix-library,.mix-properties{min-height:0;overflow:auto;padding:10px;background:var(--sf);overscroll-behavior:contain}.mix-library{border-right:1px solid var(--line)}.mix-properties{border-left:1px solid var(--line)}.mix-center{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--sf2)}.mix-pane-title{height:34px;display:flex;align-items:center;gap:6px;font-size:12px;font-weight:650}.mix-library-list{display:flex;gap:7px;overflow-x:auto;padding-bottom:8px}.mix-source{width:148px;min-width:148px;padding:5px;border:1px solid var(--line);border-radius:10px;background:var(--sf2);color:var(--tx);text-align:left}.mix-source.on{border-color:var(--ac);box-shadow:0 0 0 2px var(--soft)}.mix-source>img{width:100%;height:82px;display:block;object-fit:cover;border-radius:6px;background:var(--sf3)}.mix-source>span{display:flex;flex-direction:column;padding:4px 2px 1px}.mix-source b{font-size:11.5px}.mix-source small{font-size:10px;color:var(--tx3)}.mix-source em{font-size:10px;color:var(--danger);font-style:normal}.mix-split-editor{display:flex;flex-direction:column;gap:6px;padding:9px 0;border-top:1px solid var(--line2)}.mix-section-head{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.mix-original{position:relative;max-height:330px;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:#111}.mix-original>img{width:100%;height:auto;display:block}.mix-split-line{position:absolute;left:0;right:0;height:7px;transform:translateY(-50%);padding:0;border:0;background:rgba(255,60,90,.82);cursor:ns-resize;touch-action:none}.mix-split-line.on{background:#ffd54a;box-shadow:0 0 0 2px rgba(0,0,0,.45)}.mix-split-line span{position:absolute;right:3px;top:-9px;width:18px;height:18px;border-radius:9px;background:inherit;color:#111;font-size:10px;font-weight:700}.mix-cut-shelf{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.mix-cut-add{min-width:0;padding:5px;border:1px solid var(--line);border-radius:9px;background:var(--sf2);color:var(--tx);display:flex;flex-direction:column;text-align:left}.mix-cut-thumb{height:76px;overflow:hidden;border-radius:6px;background:var(--sf3)}.mix-cut-thumb img{width:100%;height:100%;object-fit:cover}.mix-cut-add b{font-size:11px;margin-top:3px}.mix-cut-add small{font-size:9.5px;color:var(--tx3)}.mix-canvas-scroll{flex:1;min-height:0;overflow:auto;padding:18px;display:flex;align-items:flex-start;justify-content:center}.mix-page{width:min(100%,760px);min-height:420px;padding:10px;display:flex;flex-direction:column;align-items:center;gap:var(--mix-gap);background:var(--mix-page-bg);box-shadow:0 6px 30px rgba(0,0,0,.28)}.mix-page.grid2,.mix-page.grid3,.mix-page.asymmetric{display:grid;align-items:stretch}.mix-page.grid2,.mix-page.asymmetric{grid-template-columns:repeat(2,minmax(0,1fr))}.mix-page.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}.mix-page.asymmetric>.mix-canvas-cut:first-child{grid-column:1/-1}.mix-page.free{position:relative;display:block;aspect-ratio:var(--mix-ratio);min-height:0}.mix-canvas-cut{position:relative;width:var(--mix-w);height:var(--mix-h);min-height:70px;overflow:hidden;border:2px solid transparent;background:#222;cursor:pointer;touch-action:none}.mix-page.grid2 .mix-canvas-cut,.mix-page.grid3 .mix-canvas-cut,.mix-page.asymmetric .mix-canvas-cut{width:100%;height:var(--mix-h)}.mix-page.free .mix-canvas-cut{position:absolute;left:var(--mix-x);top:var(--mix-y);width:var(--mix-fw);height:var(--mix-fh)}.mix-canvas-cut.on{border-color:var(--ac);box-shadow:0 0 0 3px var(--soft)}.mix-canvas-cut.dragging{opacity:.45}.mix-canvas-cut img{width:100%;height:100%;display:block;object-fit:cover}.mix-cut-no{position:absolute;left:5px;top:5px;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:rgba(0,0,0,.72);color:#fff;font-size:11px}.mix-cut-actions{position:absolute;right:5px;top:5px;display:flex;gap:3px}.mix-cut-actions button{width:25px;height:25px;padding:0;border:1px solid rgba(255,255,255,.2);border-radius:6px;background:rgba(0,0,0,.7);color:#fff}.mix-canvas-empty{margin:auto;min-height:260px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--tx3)}.mix-canvas-empty b{color:var(--tx2)}.mix-properties>.blk{display:flex;flex-direction:column;gap:10px;padding:10px 0;border-bottom:1px solid var(--line2)}.mix-properties input[type=range]{width:100%}.mix-properties .input.color{padding:3px}.mix-remote-warning{padding:6px 12px;background:color-mix(in srgb,var(--warn) 15%,var(--sf));color:var(--warn);font-size:11px}.mix-mobile{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg)}.mix-mobile-top{min-height:52px;display:flex;align-items:center;gap:4px;padding:4px 6px;background:var(--sf);border-bottom:1px solid var(--line)}.mix-mobile-top .mix-project-select,.mix-mobile-top #mix-new,.mix-mobile-top #mix-redo{display:none}.mix-mobile-top .mix-project-name{flex:1;width:auto}.mix-mobile-top .btn{height:38px;padding:0 8px}.mix-mobile-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:6px;background:var(--sf)}.mix-mobile-tabs button{height:36px;border:0;border-radius:8px;background:transparent;color:var(--tx3)}.mix-mobile-tabs button.on{background:var(--sf3);color:var(--tx);font-weight:650}.mix-mobile-body{flex:1;min-height:0;overflow:auto;padding:10px}.mix-mobile-body.canvas{display:flex;background:var(--sf2)}.mix-mobile-body.canvas .mix-page{margin:auto}.mix-mobile-body.properties>.blk{display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--sf);margin-bottom:8px}.mix-mobile-actions{display:flex;gap:7px;padding:8px 10px max(10px,env(safe-area-inset-bottom,0px));background:var(--sf);border-top:1px solid var(--line)}.mix-mobile-actions .btn{height:44px;flex:1}@media(max-width:1100px){.mix-workspace{grid-template-columns:260px minmax(320px,1fr) 290px}}`}
@@ -15022,14 +15511,14 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
             layoutField.insertAdjacentElement('afterend',presets);
         }
         const slotHost=root.querySelector('.mix-center .mix-pane-title')||root.querySelector('.mix-mobile-body.canvas');
-        if(slotHost&&!slotHost.querySelector('.mix-slot-controls')){const controls=document.createElement('div');controls.className='mix-slot-controls';controls.innerHTML=`<label for="mix-slot-count"><b>최종 컷 수</b></label><input class="input" id="mix-slot-count" type="number" min="1" max="24" value="${m.project.cuts.length}"><button type="button" class="btn" id="mix-restore-slots" ${m.project.removedSlots?.length?'':'disabled'}>줄인 슬롯 복구 ${m.project.removedSlots?.length?`(${m.project.removedSlots.length})`:''}</button><span class="help">보관함→슬롯 배정 · 슬롯 드래그=이미지 교체 · Shift+드래그=순서 변경</span>`;if(slotHost.classList.contains('mix-pane-title')){slotHost.style.height='auto';slotHost.style.minHeight='44px';slotHost.style.flexWrap='wrap';slotHost.appendChild(controls)}else slotHost.prepend(controls);controls.querySelector('#mix-slot-count').addEventListener('change',e=>cspMixerSetSlotCount(s,e.target.value));controls.querySelector('#mix-restore-slots').addEventListener('click',()=>cspMixerRestoreRemovedSlots(s));}
+        if(slotHost&&!slotHost.querySelector('.mix-slot-controls')){const controls=document.createElement('div');controls.className='mix-slot-controls';controls.innerHTML=`<label for="mix-slot-count"><b>최종 컷 수</b></label><input class="input" id="mix-slot-count" type="number" min="1" max="24" value="${m.project.cuts.length}"><button type="button" class="btn" id="mix-restore-slots" ${m.project.removedSlots?.length?'':'disabled'}>줄인 슬롯 복구 ${m.project.removedSlots?.length?`(${m.project.removedSlots.length})`:''}</button><span class="help">보관함→슬롯 배정 · 슬롯 드래그=이미지 교체 · 시프트 키를 누르고 끌면 순서 변경</span>`;if(slotHost.classList.contains('mix-pane-title')){slotHost.style.height='auto';slotHost.style.minHeight='44px';slotHost.style.flexWrap='wrap';slotHost.appendChild(controls)}else slotHost.prepend(controls);controls.querySelector('#mix-slot-count').addEventListener('change',e=>cspMixerSetSlotCount(s,e.target.value));controls.querySelector('#mix-restore-slots').addEventListener('click',()=>cspMixerRestoreRemovedSlots(s));}
         const allSlotsAssigned=m.project.cuts.length>0&&m.project.cuts.every(c=>c.sourceId);['mix-export','mix-apply'].forEach(id=>{const button=root.getElementById(id);if(button)button.disabled=!allSlotsAssigned});
         const selected=m.project.cuts.find(c=>c.id===m.selectedCutId);
         if(selected){
             addColorControl('mix-cut-border','선택 컷 테두리 색',/^#[0-9a-f]{6}$/i.test(selected.borderColor)?selected.borderColor:m.project.page.borderColor,value=>cspMixerMutate(s,p=>{const c=p.cuts.find(x=>x.id===m.selectedCutId);if(c)c.borderColor=value}));
             const widthInput=root.getElementById('mix-cut-width'),heightInput=root.getElementById('mix-cut-height'),sizeGrid=widthInput?.closest('.grid2');if(sizeGrid&&heightInput&&sizeGrid.contains(heightInput))sizeGrid.remove();
             const fit=root.getElementById('mix-cut-fit');if(fit){let original=fit.querySelector('option[value="original"]');if(!original){original=document.createElement('option');original.value='original';original.textContent='원본 크기 (Original 1:1)';fit.querySelector('option[value="manual"]')?.insertAdjacentElement('beforebegin',original)}fit.value=selected.fit;const labels={cover:'컷에 맞춰 채우기 (Cover)',contain:'전체 표시 (Contain)',original:'원본 크기 (Original 1:1)',manual:'수동 조정 (Manual)'};fit.querySelectorAll('option').forEach(o=>{if(labels[o.value])o.textContent=labels[o.value]});
-                const field=fit.closest('.field');if(field&&!field.parentElement.querySelector('.mix-resize-help')){const help=document.createElement('div');help.className='notebox mix-resize-help';help.textContent=`캔버스 핸들로 컷 크기 조절 · 현재 ${Math.round(selected.width)}×${Math.round(selected.height)}px`;field.insertAdjacentElement('beforebegin',help)}if(field&&!field.parentElement.querySelector('.mix-fit-actions')){const source=m.sources.find(x=>x.id===selected.sourceId),info=cspMixerCutScaleInfo(m.project,selected,source),actions=document.createElement('div');actions.className='blk mix-fit-actions';actions.innerHTML=`<div class="row2"><button type="button" class="btn" id="mix-frame-to-image" ${source?'':'disabled'}>이미지 크기에 컷 맞추기</button><button type="button" class="btn" id="mix-image-to-frame" ${source?'':'disabled'}>컷 크기에 이미지 맞추기</button></div><div class="notebox ${info?.scale>1.0001?'warn':''}">${info?`선택 영역 ${info.sourceWidth}×${info.sourceHeight}px · 현재 ${info.scale.toFixed(2)}×${info.scale>1.0001?' 확대':' 배율'}`:'빈 슬롯 · 먼저 이미지를 배정해줘'}</div>`;field.insertAdjacentElement('afterend',actions);
+                const field=fit.closest('.field');if(field&&!field.parentElement.querySelector('.mix-resize-help')){const help=document.createElement('div');help.className='notebox mix-resize-help';help.textContent=`캔버스 핸들로 컷 크기 조절 · 현재 ${Math.round(selected.width)}×${Math.round(selected.height)}px`;field.insertAdjacentElement('beforebegin',help)}if(field&&!field.parentElement.querySelector('.mix-fit-actions')){const source=m.sources.find(x=>x.id===selected.sourceId),info=cspMixerCutScaleInfo(m.project,selected,source),actions=document.createElement('div');actions.className='blk mix-fit-actions';actions.innerHTML=`<div class="row2"><button type="button" class="btn" id="mix-frame-to-image" ${source?'':'disabled'}>이미지 크기에 컷 맞추기</button><button type="button" class="btn" id="mix-image-to-frame" ${source?'':'disabled'}>컷 크기에 이미지 맞추기</button></div><div class="notebox ${info?.scale>1.0001?'warn':''}">${info?`선택 영역 ${info.sourceWidth}×${info.sourceHeight}px · 현재 ${info.scale.toFixed(2)}×${info.scale>1.0001?' 확대':' 배율'}`:'빈 슬롯 · 먼저 이미지를 배정해 주세요'}</div>`;field.insertAdjacentElement('afterend',actions);
                     actions.querySelector('#mix-frame-to-image')?.addEventListener('click',()=>cspMixerMutate(s,p=>{const c=p.cuts.find(x=>x.id===m.selectedCutId),src=m.sources.find(x=>x.id===c?.sourceId);if(!c||!src)return;const pixels=cspMixerResolveCropPixels(c.crop,src.width,src.height,c.cropPixels);c.crop=pixels.normalized;c.cropPixels={x:pixels.x,y:pixels.y,w:pixels.w,h:pixels.h,sourceWidth:pixels.sourceWidth,sourceHeight:pixels.sourceHeight};c.width=Math.max(32,pixels.w);c.height=Math.max(32,pixels.h);c.fit='original';c.zoom=1;c.offsetX=0;c.offsetY=0;c.imageScale=null;c.imageOffsetXPx=null;c.imageOffsetYPx=null;c.frameViewX=0;c.frameViewY=0;const index=p.cuts.findIndex(x=>x.id===c.id),columns=p.page.layout==='grid3'?3:p.page.layout==='grid2'||(p.page.layout==='asymmetric'&&index>0)?2:1,required=c.width*columns+p.page.gap*(columns-1)+p.page.padding*2;p.page.width=Math.max(p.page.width,Math.min(8192,required));cspMixerCropAudit('frame-to-image',{cut:c,source:src,pixels})}));
                     actions.querySelector('#mix-image-to-frame')?.addEventListener('click',()=>cspMixerMutate(s,p=>{const c=p.cuts.find(x=>x.id===m.selectedCutId);if(!c)return;c.fit='cover';c.zoom=1;c.offsetX=0;c.offsetY=0;c.imageScale=null;c.imageOffsetXPx=null;c.imageOffsetYPx=null}));
                 }
@@ -15054,7 +15543,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         root.querySelectorAll('[data-mix-source-drag]').forEach(el=>el.addEventListener('dragstart',e=>{e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('application/x-csp-mixer-source',el.dataset.mixSourceDrag);e.dataTransfer.setData('text/plain',`source:${el.dataset.mixSourceDrag}`)}));
         root.querySelectorAll('[data-mix-region-drag]').forEach(el=>el.addEventListener('dragstart',e=>{e.stopPropagation();e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData('application/x-csp-mixer-region',el.dataset.mixRegionDrag);e.dataTransfer.setData('text/plain',`region:${el.dataset.mixRegionDrag}`)}));
         const selectedSource=()=>m.sources.find(x=>x.id===m.selectedSourceId)||m.sources[0];
-        listen('mix-auto-split','click',async()=>{const source=selectedSource();if(!source)return;s.busy=true;s.error='';s.notice='픽셀 연속성을 분석해 가로 경계선을 찾는 중…';cspComicRender(s);try{const data=await cspMixerLoadSourceData(m,source);await cspMixerDetectSplits(source,data);m.splitSelection=-1;s.notice=source.splits.length?`${source.splits.length}개의 경계선을 감지했어. 드래그해서 조정할 수 있어.`:'뚜렷한 가로 경계선을 찾지 못했어. 선 추가로 직접 나눠줘.';}catch(err){s.error=err.message||String(err)}finally{s.busy=false;if(cspComicSession===s)cspComicRender(s)}});
+        listen('mix-auto-split','click',async()=>{const source=selectedSource();if(!source)return;s.busy=true;s.error='';s.notice='픽셀 연속성을 분석해 가로 경계선을 찾는 중…';cspComicRender(s);try{const data=await cspMixerLoadSourceData(m,source);await cspMixerDetectSplits(source,data);m.splitSelection=-1;s.notice=source.splits.length?`${source.splits.length}개의 경계선을 감지했습니다. 드래그해서 조정할 수 있습니다.`:'뚜렷한 가로 경계선을 찾지 못했습니다. 선 추가로 직접 나눠 주세요.';}catch(err){s.error=err.message||String(err)}finally{s.busy=false;if(cspComicSession===s)cspComicRender(s)}});
         listen('mix-add-split','click',async()=>{const source=selectedSource();if(!source)return;const points=[0,...(source.splits||[]).sort((a,b)=>a-b),1];let best=0,gap=0;for(let i=0;i<points.length-1;i++){if(points[i+1]-points[i]>gap){gap=points[i+1]-points[i];best=(points[i+1]+points[i])/2}}source.splits=[...(source.splits||[]),best].sort((a,b)=>a-b);m.splitSelection=source.splits.indexOf(best);await putComicMixerRecord(COMIC_MIXER_SOURCE_STORE_NAME,cspMixerClone(source));cspComicRender(s)});
         listen('mix-delete-split','click',async()=>{const source=selectedSource();if(!source||m.splitSelection<0)return;source.splits.splice(m.splitSelection,1);m.splitSelection=-1;await putComicMixerRecord(COMIC_MIXER_SOURCE_STORE_NAME,cspMixerClone(source));cspComicRender(s)});
         listen('mix-reset-split','click',async()=>{const source=selectedSource();if(!source)return;source.splits=[];m.splitSelection=-1;await putComicMixerRecord(COMIC_MIXER_SOURCE_STORE_NAME,cspMixerClone(source));cspComicRender(s)});
@@ -15112,7 +15601,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         [['mix-crop-x','x'],['mix-crop-y','y'],['mix-crop-w','w'],['mix-crop-h','h']].forEach(([id,key])=>listen(id,'change',e=>{cspMixerMutate(s,p=>withCut(p,c=>{c.crop[key]=Number(e.target.value)/100;delete c.cropPixels}));const cut=m.project.cuts.find(c=>c.id===m.selectedCutId),source=m.sources.find(src=>src.id===cut?.sourceId);if(cut&&source)cspMixerCropAudit('stored-manual-crop',{cut,source})}));
         [['mix-free-x','xPct'],['mix-free-y','yPct']].forEach(([id,key])=>mutateField(id,'change',(p,x)=>withCut(p,c=>c[key]=Number(x.value))));
         listen('mix-delete-cut','click',()=>cspMixerMutate(s,p=>{const i=p.cuts.findIndex(x=>x.id===m.selectedCutId);if(i>=0)cspMixerClearAssignment(p.cuts[i],i)}));
-        listen('mix-duplicate-cut','click',()=>{if(m.project.cuts.length>=24){s.error='최종 컷은 최대 24개까지 만들 수 있어.';cspComicRender(s);return}cspMixerMutate(s,p=>{const i=p.cuts.findIndex(x=>x.id===m.selectedCutId);if(i<0)return;const copy=cspMixerClone(p.cuts[i]);copy.id=cspMixerId('cut');copy.label+=(copy.sourceId?' 복제':'');p.cuts.splice(i+1,0,copy);p.slotCount=p.cuts.length;m.selectedCutId=copy.id})});
+        listen('mix-duplicate-cut','click',()=>{if(m.project.cuts.length>=24){s.error='최종 컷은 최대 24개까지 만들 수 있습니다.';cspComicRender(s);return}cspMixerMutate(s,p=>{const i=p.cuts.findIndex(x=>x.id===m.selectedCutId);if(i<0)return;const copy=cspMixerClone(p.cuts[i]);copy.id=cspMixerId('cut');copy.label+=(copy.sourceId?' 복제':'');p.cuts.splice(i+1,0,copy);p.slotCount=p.cuts.length;m.selectedCutId=copy.id})});
         listen('mix-export','click',()=>cspMixerRunRender(s,'export'));listen('mix-apply','click',()=>cspMixerRunRender(s,'apply'));
     }
 
@@ -15171,7 +15660,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         root.addEventListener('focusout',cspComicSyncViewport);
         if(s.tab==='mixer'&&s.mixer){cspMixerBind(s,root);return;}
         const on=(id,event,fn)=>{const el=root.getElementById(id);if(el)el.addEventListener(event,fn);};
-        const dirty=()=>{s.promptOverride=null;s.notice='콘티 변경됨 · 프롬프트에 반영돼. 구도를 직접 고치면 한국어 요약은 자동 번역되지 않아.';cspComicPaintTextBudget(s,root);};
+        const dirty=()=>{s.promptOverride=null;s.notice='콘티 변경됨 · 프롬프트에 반영됩니다. 구도를 직접 고치면 한국어 요약은 자동 번역되지 않습니다.';cspComicPaintTextBudget(s,root);};
         root.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>{if(s.busy)return;s.tool=s.tool===b.dataset.tool?'':b.dataset.tool;cspComicRender(s);root.querySelector('.context-panel textarea')?.focus({preventScroll:true});});
         root.querySelector('[data-close-tool]')?.addEventListener('click',()=>{const tool=s.tool;s.tool='';cspComicRender(s);root.querySelector('[data-tool="'+tool+'"]')?.focus({preventScroll:true});});
         root.querySelectorAll('[data-cc-panel]').forEach(b=>b.onclick=()=>{if(s.busy)return;s.comicSel=Number(b.dataset.ccPanel);s.tab='story';s.comicView='board';cspComicRender(s);root.querySelector('[data-panel-card="'+s.comicSel+'"]')?.scrollIntoView({block:'nearest'});});
@@ -15188,7 +15677,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         root.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{if(b.dataset.tab==='mixer'){if(s.mixer){s.tab='mixer';cspComicRender(s)}else cspMixerOpen(s)}else{s.tab=b.dataset.tab;cspComicRender(s);}});
         [['cc-count','panelCount'],['cc-layout','layout'],['cc-direction','readingDirection'],['cc-language','dialogueLanguage']].forEach(([id,key])=>on(id,'change',e=>{
             s.options[key]=e.target.value;
-            if(key==='dialogueLanguage'&&s.plan)s.notice='언어를 적용하려면 콘티를 다시 만들어줘.'+(s.locked.size?' 고정한 컷의 대사는 유지돼. 전체에 적용하려면 컷 고정을 풀어줘.':'');
+            if(key==='dialogueLanguage'&&s.plan)s.notice='언어를 적용하려면 콘티를 다시 만들어 주세요.'+(s.locked.size?' 고정한 컷의 대사는 유지됩니다. 전체에 적용하려면 컷 고정을 풀어 주세요.':'');
             if(key==='layout'&&s.options.layout!=='auto')s.options.panelCount=String(CSP_COMIC_LAYOUTS[s.options.layout]);
             if(key==='panelCount')s.options.layout='auto';
             s.needsReplan=!!s.plan;cspComicRender(s);
@@ -15196,7 +15685,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         on('cc-request','input',e=>s.options.directionRequest=e.target.value);
         on('cc-analyze','click',()=>cspComicRun(s,()=>cspComicAnalyze(s),'대화 로그를 읽고 컷·구도·대사를 구성 중…'));
         on('cc-generate','click',()=>cspComicRun(s,()=>cspComicGenerate(s),'NAI가 만화 한 장을 생성 중…'));
-        on('cc-defaults','click',()=>{saveGlobalSettings({...getGlobalSettings(),comicDefaults:{...s.options,directionRequest:''}});s.notice='만화 기본 옵션을 저장했어.';cspComicRender(s);});
+        on('cc-defaults','click',()=>{saveGlobalSettings({...getGlobalSettings(),comicDefaults:{...s.options,directionRequest:''}});s.notice='만화 기본 옵션을 저장했습니다.';cspComicRender(s);});
         root.querySelectorAll('[data-lock]').forEach(x=>x.onchange=()=>{const id=s.plan.panels[Number(x.dataset.lock)].id;x.checked?s.locked.add(id):s.locked.delete(id);cspComicRender(s);});
         root.querySelectorAll('[data-refine]').forEach(b=>b.onclick=()=>cspComicRun(s,()=>cspComicAnalyze(s,s.plan.panels[Number(b.dataset.refine)].id),'선택한 컷을 다시 분석 중…'));
         root.querySelectorAll('[data-frame],[data-fragment]').forEach(x=>x.oninput=()=>{const frame=x.hasAttribute('data-frame'),p=s.plan.panels[Number(frame?x.dataset.frame:x.dataset.fragment)];p[frame?'frameEn':'pcFragmentEn']=x.value;dirty();});
@@ -15206,9 +15695,9 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         const override=()=>{if(!s.promptOverride)s.promptOverride=cspComicCompile(s);return s.promptOverride;};
         on('cc-base','input',e=>{const p=override();p.basePrompt=e.target.value;p.finalPrompt=e.target.value;cspComicPaintTextBudget(s,root);});
         root.querySelectorAll('[data-charprompt]').forEach(x=>x.oninput=()=>override().charPrompts[Number(x.dataset.charprompt)].prompt=x.value);
-        on('cc-copy','click',async()=>{try{const p=s.promptOverride||cspComicCompile(s);await copyTextToClipboard(p.basePrompt+'\n\n'+p.charPrompts.map(c=>c.name+'\n'+c.prompt).join('\n\n'));s.notice='프롬프트를 복사했어.';}catch(e){s.error=e.message;}cspComicRender(s);});
+        on('cc-copy','click',async()=>{try{const p=s.promptOverride||cspComicCompile(s);await copyTextToClipboard(p.basePrompt+'\n\n'+p.charPrompts.map(c=>c.name+'\n'+c.prompt).join('\n\n'));s.notice='프롬프트를 복사했습니다.';}catch(e){s.error=e.message;}cspComicRender(s);});
         on('cc-recompile','click',()=>{s.promptOverride=null;cspComicRender(s);});
-        on('cc-json-apply','click',()=>{try{const p=cspComicValidate(JSON.parse(root.getElementById('cc-json').value),s.input);s.plan=p;s.comicView='board';s.promptOverride=null;s.error='';s.notice='JSON을 적용했어.';}catch(e){s.error=e.message;}cspComicRender(s);});
+        on('cc-json-apply','click',()=>{try{const p=cspComicValidate(JSON.parse(root.getElementById('cc-json').value),s.input);s.plan=p;s.comicView='board';s.promptOverride=null;s.error='';s.notice='JSON을 적용했습니다.';}catch(e){s.error=e.message;}cspComicRender(s);});
         on('cc-model','change',e=>{s.generation.model=e.target.value;dirty();cspComicRender(s);});on('cc-quality','change',e=>{s.generation.v5QualityPreset=e.target.value;dirty();cspComicRender(s);});
         root.querySelectorAll('[data-gen]').forEach(x=>x.onchange=()=>{if(!x.checkValidity()){x.reportValidity();return;}s.generation[x.dataset.gen]=Number(x.value);if(['width','height'].includes(x.dataset.gen))cspComicRender(s);});
         on('cc-size-custom','click',()=>{s.comicCustomSize=true;cspComicRender(s);});
@@ -15219,19 +15708,19 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         on('cc-seed','change',e=>{if(e.target.checkValidity())s.generation.seed=e.target.value===''?'':Number(e.target.value);else e.target.reportValidity();});
         on('cc-insert','change',e=>{s.insertAfterParagraph=Math.max(0,Number(e.target.value)-1);});
         on('cc-download','click',()=>{v35다운로드(s.imageSrc, s.plan?.titleKo || 'comic');});
-        on('cc-save-instructions','click',()=>{saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:root.getElementById('cc-director').value,comicRendererInstruction:root.getElementById('cc-renderer').value});s.notice='만화 전용 지침을 저장했어.';cspComicRender(s);});
-        on('cc-reset-instructions','click',()=>{if(!confirm('수정한 만화 지침을 기본값으로 복원할까요?'))return;saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:CSP_COMIC_DIRECTOR,comicRendererInstruction:CSP_COMIC_RENDERER});s.notice='만화 기본 지침을 복원했어.';cspComicRender(s);});
+        on('cc-save-instructions','click',()=>{saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:root.getElementById('cc-director').value,comicRendererInstruction:root.getElementById('cc-renderer').value});s.notice='만화 전용 지침을 저장했습니다.';cspComicRender(s);});
+        on('cc-reset-instructions','click',()=>{if(!confirm('수정한 만화 지침을 기본값으로 복원할까요?'))return;saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:CSP_COMIC_DIRECTOR,comicRendererInstruction:CSP_COMIC_RENDERER});s.notice='만화 기본 지침을 복원했습니다.';cspComicRender(s);});
     }
-    function cspComicAttachAdvanced(h) {
-        const block=document.createElement('div');block.className='section';block.innerHTML='<div class="section-title"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화 전용 지침</div>'+cspComicInstructionsHtml();
+    function cspComicAttachAdvanced(h, settings) {
+        const block=document.createElement('div');block.className='section';block.innerHTML='<div class="section-title"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화 전용 지침</div>'+cspComicInstructionsHtml(settings);
         block.querySelectorAll('textarea').forEach(t=>t.className='ta editor');block.querySelectorAll('button').forEach(b=>b.className='btn');
         h.appendChild(block);
         block.querySelector('#cc-save-instructions').onclick=()=>{saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:block.querySelector('#cc-director').value,comicRendererInstruction:block.querySelector('#cc-renderer').value});showToast('만화 지침 저장 완료');};
         block.querySelector('#cc-reset-instructions').onclick=()=>{if(!confirm('만화 지침을 기본값으로 복원할까요?'))return;saveGlobalSettings({...getGlobalSettings(),comicDirectorInstruction:CSP_COMIC_DIRECTOR,comicRendererInstruction:CSP_COMIC_RENDERER});block.querySelector('#cc-director').value=CSP_COMIC_DIRECTOR;block.querySelector('#cc-renderer').value=CSP_COMIC_RENDERER;};
     }
-    function cspComicAttachDefaults(h) {
-        const o=cspComicDefaults(),section=document.createElement('div');section.className='section';
-        section.innerHTML=`<div class="section-title"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화 기본 옵션</div><p class="help">말풍선 버튼에서 새 콘티를 열 때 적용해. 만화 지침은 고급에서 따로 수정할 수 있어.</p><div class="grid2"><div class="field"><label>컷 수</label>${cspComicUi.sel('ccd-count',o.panelCount,{auto:'자동',1:'1컷',2:'2컷',3:'3컷',4:'4컷'})}</div><div class="field"><label>배치</label>${cspComicUi.sel('ccd-layout',o.layout,CSP_COMIC_LAYOUT_LABELS)}</div><div class="field"><label for="ccd-language">만화 언어</label>${cspComicUi.sel('ccd-language',o.dialogueLanguage,CSP_COMIC_LANGUAGES)}</div><div class="field"><label>읽는 방향</label>${cspComicUi.sel('ccd-dir',o.readingDirection,{ltr:'왼쪽 → 오른쪽',rtl:'오른쪽 → 왼쪽'})}</div></div>`;
+    function cspComicAttachDefaults(h, settings) {
+        const o=cspComicOptions(settings.comicDefaults),section=document.createElement('div');section.className='section';
+        section.innerHTML=`<div class="section-title"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화 기본 옵션</div><p class="help">말풍선 버튼에서 새 콘티를 열 때 적용됩니다. 만화 지침은 고급에서 따로 수정할 수 있습니다.</p><div class="grid2"><div class="field"><label>컷 수</label>${cspComicUi.sel('ccd-count',o.panelCount,{auto:'자동',1:'1컷',2:'2컷',3:'3컷',4:'4컷'})}</div><div class="field"><label>배치</label>${cspComicUi.sel('ccd-layout',o.layout,CSP_COMIC_LAYOUT_LABELS)}</div><div class="field"><label for="ccd-language">만화 언어</label>${cspComicUi.sel('ccd-language',o.dialogueLanguage,CSP_COMIC_LANGUAGES)}</div><div class="field"><label>읽는 방향</label>${cspComicUi.sel('ccd-dir',o.readingDirection,{ltr:'왼쪽 → 오른쪽',rtl:'오른쪽 → 왼쪽'})}</div></div>`;
         h.appendChild(section);section.querySelectorAll('select').forEach(x=>{x.className='select';x.onchange=()=>{
             let count=section.querySelector('#ccd-count').value,layout=section.querySelector('#ccd-layout').value;
             if(x.id==='ccd-count'){layout='auto';section.querySelector('#ccd-layout').value=layout;}
@@ -15260,17 +15749,23 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         installV35Ui();
         applySceneVisibilityState(isEnabled());
         bindImageActionDelegates();
+        bindReplyCaret();
         migrateSceneImagesToIndexedDb().finally(() => scheduleInject(220));
         scheduleInject(0);
         cspCompactLayout.addEventListener('change', () => {
-            document.querySelectorAll('.csp-mobile-message-footer').forEach(row => row.remove());
+            document.querySelectorAll('.csp-mobile-message-footer').forEach(row => {
+                if (!deferReplyUpdates(row)) row.remove();
+            });
             refreshScopedObservers();
         });
         // v4.24.13: 새로고침 직후 단부루 runtime index prewarm 제거. 검색 시점에 lazy 준비한다.
 
         // body 전체를 매번 injectAll 트리거로 쓰지 않고,
         // 실제 수집한 대상(오른쪽 메뉴 / data-message-group-id AI 답변 / 하단 액션바) 변화만 분류해서 반응한다.
-        cspScopedObserver.observe(document.body, { childList: true, subtree: true });
+        cspScopedObserver.observe(document.body, { childList: true, subtree: true, attributeFilter: ['contenteditable', 'readonly', 'hidden', 'aria-hidden', 'open'] });
+        document.addEventListener('focusout', () => {
+            if (cspDeferredEditScopes.size) requestAnimationFrame(resumeReplyUpdates);
+        }, true);
         document.addEventListener('scroll', markScrolling, { capture: true, passive: true });
         window.addEventListener('storage', e => {
             if (!e.key || e.key === getSceneRecordsKey()) invalidateSceneRecordsCache('');
