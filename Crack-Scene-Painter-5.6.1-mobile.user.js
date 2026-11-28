@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.13
+// @version      5.7.14
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.13: 외부 이미지 링크를 편집해도 삽화 위치가 자동으로 유지됩니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.14: 답변 편집 중에는 삽화와 도구를 다시 배치하지 않고 편집이 끝나면 위치를 복원합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.13';
+    const CSP_VERSION = '5.7.14';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -3430,7 +3430,7 @@ director.lightingIntent:
     async function refreshInlineSceneImages(messageKey, box, record, currentSrc = '', markdown = null) {
         const selector = `.csp-generated-scene-image[data-message-key="${CSS.escape(messageKey)}"]`;
         const target = markdown || (box?.isConnected ? box : document.querySelector(selector))?.parentElement;
-        if (!target?.isConnected) return;
+        if (!target?.isConnected || deferReplyUpdates(target)) return;
         const roomId = getRoomId();
         const refresh = {};
         target.__cspImageRefresh = refresh;
@@ -3439,7 +3439,7 @@ director.lightingIntent:
         const blocks = getInsertableContentBlocks(target);
         const keys = sceneBlockKeys(blocks);
         const placements = await getInlineScenePlacements({ ...record, history }, keys);
-        if (!target.isConnected || target.__cspImageRefresh !== refresh || getRoomId() !== roomId || getMessageKey(target) !== messageKey) return;
+        if (!target.isConnected || target.__cspImageRefresh !== refresh || getRoomId() !== roomId || deferReplyUpdates(target) || getMessageKey(target) !== messageKey) return;
 
         // Older records get their anchor the first time their message is displayed.
         const records = getSceneRecords(roomId);
@@ -3517,7 +3517,7 @@ director.lightingIntent:
             card.__cspImagePending = true;
             try {
                 const src = await getStoredImage(imageId);
-                if (!src || !card.isConnected || img.hasAttribute('src')) return;
+                if (!src || !card.isConnected || deferReplyUpdates(target) || img.hasAttribute('src')) return;
                 img.src = src;
                 card.hidden = false;
             } catch (err) {
@@ -6564,6 +6564,7 @@ director.lightingIntent:
 
     function cleanupNonAssistantMessageButtons(scope = document) {
         queryAllIncludingRoot(scope, '.csp-message-generate-btn, .csp-message-speed-btn, .csp-message-comic-btn').forEach(btn => {
+            if (deferReplyUpdates(btn)) return;
             const group = getMessageGroupContainer(btn);
             const markdown = group ? getDirectMarkdown(group) : (btn.closest('.wrtn-markdown') || findPreviousMarkdown(btn.closest('.csp-inline-action-footer')));
             if (!markdown || !isLikelyAssistantMarkdown(markdown) || (group && !isAssistantMessageGroup(group))) btn.remove();
@@ -9763,7 +9764,7 @@ ${JSON.stringify(safePlan, null, 2)}
 
     async function handleImageAction(event) {
         const target = event.target;
-        if (!target || !target.closest) return;
+        if (!target || !target.closest || target.closest(CSP_REPLY_EDITOR)) return;
 
         const menuToggle = target.closest('.csp-image-menu-toggle');
         if (menuToggle) {
@@ -9909,7 +9910,7 @@ ${JSON.stringify(safePlan, null, 2)}
         cspImageActionsBound = true;
         document.addEventListener('click', handleImageAction, true);
         document.addEventListener('keydown', event => {
-            if (event.key !== 'Escape' || !cspOpenImageMenu?.isConnected) return;
+            if (event.key !== 'Escape' || !cspOpenImageMenu?.isConnected || event.target?.closest?.(CSP_REPLY_EDITOR)) return;
             const toggle = cspOpenImageMenu;
             closeCspImageMenu();
             toggle.focus({ preventScroll: true });
@@ -10160,9 +10161,46 @@ ${JSON.stringify(safePlan, null, 2)}
         });
     }
 
+    const CSP_REPLY_EDITOR = 'textarea:not([readonly]):not([disabled]),[contenteditable="true"],[contenteditable="plaintext-only"],[contenteditable=""],[role="textbox"]:not([aria-readonly="true"])';
+    const CSP_REPLY_DIALOG = 'dialog[open],[role="dialog"],[aria-modal="true"]';
+    const cspDeferredEditScopes = new Set();
+
+    function hasReplyEditor(scope) {
+        if (!scope) return false;
+        const visibleEditor = editor => !editor.closest('[hidden],[inert],[aria-hidden="true"]')
+            && !isScenePainterNode(editor)
+            && (editor === document.activeElement || editor.getClientRects().length > 0);
+        return (scope.matches?.(CSP_REPLY_EDITOR) && visibleEditor(scope))
+            || Array.from(scope.querySelectorAll(CSP_REPLY_EDITOR)).some(visibleEditor);
+    }
+
+    function deferReplyUpdates(node) {
+        if (!node?.isConnected) return false;
+        const scope = getMessageGroupContainer(node) || node.closest('.wrtn-markdown') || node;
+        const active = document.activeElement?.closest?.(CSP_REPLY_EDITOR);
+        const separateEditor = active && !getMessageGroupContainer(active) && !active.closest('.wrtn-markdown')
+            && !isScenePainterNode(active) && !isComposerNode(active);
+        if (!separateEditor && !hasReplyEditor(scope) && !node.closest(CSP_REPLY_EDITOR)
+            && !Array.from(document.querySelectorAll(CSP_REPLY_DIALOG)).some(hasReplyEditor)) return false;
+        cspDeferredEditScopes.add(scope);
+        return true;
+    }
+
+    function resumeReplyUpdates() {
+        for (const scope of cspDeferredEditScopes) {
+            if (scope.isConnected && deferReplyUpdates(scope)) continue;
+            cspDeferredEditScopes.delete(scope);
+            if (!scope.isConnected || !isEnabled()) continue;
+            scheduleMessageInject(0, [scope]);
+            for (const markdown of queryAllIncludingRoot(scope, '.wrtn-markdown')) {
+                const key = getMessageKey(markdown);
+                if (getSceneRecords()[key]) enqueueSceneRestore(markdown, key);
+            }
+        }
+    }
+
     function enqueueSceneRestore(markdown, knownKey = '') {
-        if (!markdown || !markdown.isConnected) return;
-        if (cspRestoreQueuedMarkdowns.has(markdown)) return;
+        if (!markdown?.isConnected || deferReplyUpdates(markdown) || cspRestoreQueuedMarkdowns.has(markdown)) return;
         const key = knownKey || getMessageKey(markdown);
         if (!key) return;
         const roomId = getRoomId();
@@ -10223,10 +10261,10 @@ ${JSON.stringify(safePlan, null, 2)}
     }
 
     async function reapplySavedScene(markdown, recordOverride = null, recordsOverride = null, knownKey = '') {
-        if (!markdown?.isConnected) return;
+        if (!markdown?.isConnected || deferReplyUpdates(markdown)) return;
         const roomId = getRoomId();
         const key = knownKey || getMessageKey(markdown);
-        const targetValid = () => roomId === getRoomId() && markdown.isConnected && getMessageKey(markdown) === key;
+        const targetValid = () => roomId === getRoomId() && markdown.isConnected && !deferReplyUpdates(markdown) && getMessageKey(markdown) === key;
         const records = recordsOverride || getSceneRecords();
         const record = recordOverride || records[key];
         if (!record) return;
@@ -10323,6 +10361,7 @@ ${JSON.stringify(safePlan, null, 2)}
         let migratedRecords = false;
 
         bubbles.forEach(bubble => {
+            if (deferReplyUpdates(bubble)) return;
             const markdown = getDirectMarkdown(bubble);
             if (!markdown || !isLikelyAssistantMarkdown(markdown) || isUserBubble(bubble)) return;
 
@@ -10756,13 +10795,16 @@ ${JSON.stringify(safePlan, null, 2)}
     }
 
     function handleObservedMutations(mutations) {
+        resumeReplyUpdates();
         let needMenu = false;
         const messageScopes = new Set();
         for (const mutation of mutations) {
             if (mutationOwnsOnlyCspNodes(mutation)) continue;
             const target = getMutationElement(mutation.target);
+            if (mutation.type === 'attributes' && !target?.closest?.('[data-message-group-id],.wrtn-markdown')) continue;
             const group = target?.closest?.('[data-message-group-id]');
             const markdown = target?.closest?.('.wrtn-markdown');
+            if ((group || markdown) && deferReplyUpdates(group || markdown)) continue;
             const inline = markdown?.querySelector('.csp-generated-scene-image');
             if (inline && isEnabled()) enqueueSceneRestore(markdown, inline.getAttribute('data-message-key'));
             if (group) { messageScopes.add(group); continue; }
@@ -15482,14 +15524,19 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         migrateSceneImagesToIndexedDb().finally(() => scheduleInject(220));
         scheduleInject(0);
         cspCompactLayout.addEventListener('change', () => {
-            document.querySelectorAll('.csp-mobile-message-footer').forEach(row => row.remove());
+            document.querySelectorAll('.csp-mobile-message-footer').forEach(row => {
+                if (!deferReplyUpdates(row)) row.remove();
+            });
             refreshScopedObservers();
         });
         // v4.24.13: 새로고침 직후 단부루 runtime index prewarm 제거. 검색 시점에 lazy 준비한다.
 
         // body 전체를 매번 injectAll 트리거로 쓰지 않고,
         // 실제 수집한 대상(오른쪽 메뉴 / data-message-group-id AI 답변 / 하단 액션바) 변화만 분류해서 반응한다.
-        cspScopedObserver.observe(document.body, { childList: true, subtree: true });
+        cspScopedObserver.observe(document.body, { childList: true, subtree: true, attributeFilter: ['contenteditable', 'readonly', 'hidden', 'aria-hidden', 'open'] });
+        document.addEventListener('focusout', () => {
+            if (cspDeferredEditScopes.size) requestAnimationFrame(resumeReplyUpdates);
+        }, true);
         document.addEventListener('scroll', markScrolling, { capture: true, passive: true });
         window.addEventListener('storage', e => {
             if (!e.key || e.key === getSceneRecordsKey()) invalidateSceneRecordsCache('');
