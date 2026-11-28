@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.12
+// @version      5.7.13
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.12: 외부 이미지 링크 편집 시 삽화 위치를 유지하고 기록별로 위치를 변경할 수 있습니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.13: 외부 이미지 링크를 편집해도 삽화 위치가 자동으로 유지됩니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.12';
+    const CSP_VERSION = '5.7.13';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -3412,38 +3412,6 @@ director.lightingIntent:
             left = right;
         }
         return bestIndex;
-    }
-
-    function chooseInlineScenePlacement(markdown, key, item) {
-        const roomId = getRoomId();
-        const blocks = getInsertableContentBlocks(markdown);
-        const keys = sceneBlockKeys(blocks);
-        if (!keys.some(Boolean)) { showToast('위치를 선택할 문단이 없습니다.'); return; }
-        const dialog = document.createElement('dialog');
-        dialog.style.cssText = 'max-width:min(90vw,28rem);box-sizing:border-box;border:0;border-radius:12px;padding:16px;color:#eee;background:#202128';
-        dialog.innerHTML = '<form method="dialog"><label>삽화를 표시할 위치<select style="display:block;max-width:100%;margin:12px 0"></select></label><button value="cancel">취소</button> <button value="save">이 위치에 고정</button></form>';
-        const select = dialog.querySelector('select');
-        select.add(new Option('첫 문단 앞', '-1'));
-        blocks.forEach((block, i) => {
-            if (keys[i]) select.add(new Option(`${i + 1}번째 문단 뒤 · ${(block.textContent || '').trim().slice(0, 52)}`, String(i)));
-        });
-        const pos = resolveScenePlacement(keys, item.paragraphIndex ?? 0, item.placementAnchor);
-        select.value = String(pos);
-        if (select.selectedIndex < 0) select.selectedIndex = 0;
-        dialog.addEventListener('close', async () => {
-            dialog.remove();
-            if (dialog.returnValue !== 'save' || roomId !== getRoomId()) return;
-            const records = getSceneRecords(roomId), record = records[key];
-            const live = record?.history?.find(entry => matchesSceneHistoryItem(entry, item));
-            if (!live) return;
-            const position = Number(select.value);
-            live.paragraphIndex = Math.max(0, position);
-            live.placementAnchor = makeScenePlacementAnchor(keys, position);
-            saveSceneRecords(records, { roomId, skipPromptArchiveWrite: true });
-            if (markdown.isConnected && getMessageKey(markdown) === key) await refreshInlineSceneImages(key, null, record, '', markdown);
-        }, { once: true });
-        document.body.append(dialog);
-        dialog.showModal();
     }
 
     async function getInlineScenePlacements(record, keys = null) {
@@ -7406,7 +7374,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
         return `
             <button class="csp-image-menu-toggle" type="button" aria-label="삽화 더보기" aria-expanded="false"><span aria-hidden="true">⋯</span></button>
             <div class="csp-image-menu-panel">
-                <div class="csp-image-info-row">${action('info', 'ℹ️', '정보')}${action('place', '↕', '위치 변경')}</div>
+                <div class="csp-image-info-row">${action('info', 'ℹ️', '정보')}</div>
                 <div class="csp-image-action-row">
                     ${action('reroll', '↻', '리롤')}
                     ${action('edit', '⚙️', '리롤 설정')}
@@ -9849,8 +9817,7 @@ ${JSON.stringify(safePlan, null, 2)}
         const folderSaveBtn = target.closest('.csp-image-folder-save-btn');
         const rerollBtn = target.closest('.csp-image-reroll-btn');
         const clickedImage = target.closest('.csp-inline-scene-card > img');
-        const placeBtn = target.closest('.csp-image-place-btn');
-        const actionBtn = placeBtn || infoBtn || editBtn || downloadBtn || deleteBtn || folderSaveBtn || rerollBtn;
+        const actionBtn = infoBtn || editBtn || downloadBtn || deleteBtn || folderSaveBtn || rerollBtn;
 
         if (!actionBtn && clickedImage) {
             event.preventDefault();
@@ -9880,10 +9847,6 @@ ${JSON.stringify(safePlan, null, 2)}
         if (!Number.isInteger(index) || !matchesSceneHistoryItem(card?.__cspImageItem, record?.history?.[index])) return;
         const img = card.querySelector('img');
 
-        if (placeBtn) {
-            chooseInlineScenePlacement(box.parentElement, messageKey, record.history[index]);
-            return;
-        }
         if (infoBtn) {
             await showImageInfoModal(messageKey, index);
             return;
