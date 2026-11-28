@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.14
+// @version      5.7.15
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.14: 답변 편집 중에는 삽화와 도구를 다시 배치하지 않고 편집이 끝나면 위치를 복원합니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.15: 답변 편집창이 다시 그려질 때 커서와 선택 영역을 유지합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.14';
+    const CSP_VERSION = '5.7.15';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -10165,6 +10165,177 @@ ${JSON.stringify(safePlan, null, 2)}
     const CSP_REPLY_DIALOG = 'dialog[open],[role="dialog"],[aria-modal="true"]';
     const cspDeferredEditScopes = new Set();
 
+    // Give the page's reply editor a chance to re-render after a native edit, then
+    // restore the browser's post-edit selection if the same text is still present.
+    function bindReplyCaret() {
+        let pending = null, composing = false, frame = 0, timer = 0;
+        function scopeFor(editor) {
+            const scope = editor.closest('[data-message-group-id]') || editor.closest(CSP_REPLY_DIALOG) || editor.closest('.wrtn-markdown');
+            if (scope) return scope;
+            // Some mobile layouts replace the whole rendered message with an unlabelled edit form.
+            if (isComposerNode(editor)) return null;
+            for (let n = editor.parentElement, depth = 0; n && n !== document.body && depth < 5; n = n.parentElement, depth++) {
+                const buttons = Array.from(n.querySelectorAll('button,[role="button"]'));
+                if (buttons.some(b => /^(?:수정 완료|수정 저장|저장|완료|save)$/i.test((b.textContent || b.getAttribute('aria-label') || '').trim())) &&
+                    buttons.some(b => /^(?:취소|cancel)$/i.test((b.textContent || b.getAttribute('aria-label') || '').trim()))) return n;
+            }
+            return null;
+        }
+
+        function cancel() {
+            pending = null;
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+        }
+
+        function editorFor(node) {
+            const editor = node?.closest?.(CSP_REPLY_EDITOR);
+            if (!editor || (editor.tagName !== 'TEXTAREA' && !editor.isContentEditable)
+                || isScenePainterNode(editor) || editor.closest('.__chat_input_textarea')) return null;
+            return editor;
+        }
+
+        // DOM offsets alone do not survive replacement of a text node. Model <br>
+        // and paragraph ends explicitly so blank lines keep distinct positions.
+        function richTextMap(root) {
+            let text = '';
+            const positions = new WeakMap(), spans = [];
+            function walk(node) {
+                if (node.nodeType === 3) {
+                    positions.set(node, text.length);
+                    const start = text.length;
+                    text += node.data;
+                    spans.push({ node, start, end: text.length });
+                    return;
+                }
+                const offsets = [text.length];
+                positions.set(node, offsets);
+                for (const child of node.childNodes) {
+                    if (child.nodeName === 'BR') text += '\n';
+                    else {
+                        walk(child);
+                        if (/^(?:P|DIV|LI|BLOCKQUOTE|PRE|H[1-6])$/.test(child.nodeName)) text += '\n';
+                    }
+                    offsets.push(text.length);
+                }
+                if (!node.textContent || !node.childNodes.length) {
+                    offsets.forEach((pos, offset) => spans.push({ node, start: pos, end: pos, offset }));
+                }
+            }
+            walk(root);
+            const offsetAt = (node, index) => {
+                const pos = positions.get(node);
+                return typeof pos === 'number' ? pos + index : pos?.[index];
+            };
+            function pointAt(mark) {
+                if (root.contains(mark.node) && offsetAt(mark.node, mark.offset) === mark.pos) return mark;
+                // Preserve element-boundary carets (including just before/after a line break).
+                let node = root;
+                for (const index of mark.path) node = node?.childNodes[index];
+                if (node && offsetAt(node, mark.offset) === mark.pos) return { node, offset: mark.offset };
+                const span = spans.find(s => s.start <= mark.pos && mark.pos <= s.end);
+                return span ? { node: span.node, offset: span.offset ?? mark.pos - span.start } : null;
+            }
+            function mark(node, offset) {
+                const pos = offsetAt(node, offset);
+                if (pos == null) return null;
+                const path = [];
+                for (let n = node; n !== root; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+                return { node, offset, pos, path };
+            }
+            return { text, mark, pointAt };
+        }
+
+        function capture(event) {
+            cancel();
+            if (composing || event.isComposing || event.inputType === 'insertCompositionText') return;
+            const editor = editorFor(event.target);
+            if (!editor || document.activeElement !== editor || !isEnabled()) return;
+            const scope = scopeFor(editor);
+            if (!scope) return;
+            const entry = { editor, scope, groupId: scope.getAttribute('data-message-group-id'), room: getRoomId(), plain: editor.tagName === 'TEXTAREA' };
+            if (entry.plain) {
+                entry.text = editor.value;
+                entry.start = editor.selectionStart;
+                entry.end = editor.selectionEnd;
+                entry.direction = editor.selectionDirection;
+                if (event.type === 'click' && event.detail === 1 && entry.start === entry.end) {
+                    const hit = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+                    if (hit?.offsetNode === editor && hit.offset >= 0 && hit.offset <= entry.text.length) {
+                        entry.start = entry.end = hit.offset;
+                    }
+                }
+            } else {
+                const sel = document.getSelection();
+                if (!sel?.rangeCount || !editor.contains(sel.anchorNode) || !editor.contains(sel.focusNode)) return;
+                const map = richTextMap(editor);
+                entry.text = map.text;
+                entry.anchor = map.mark(sel.anchorNode, sel.anchorOffset);
+                entry.focus = map.mark(sel.focusNode, sel.focusOffset);
+                if (!entry.anchor || !entry.focus) return;
+            }
+            pending = entry;
+            queueMicrotask(() => { if (pending === entry) restore(); });
+            frame = requestAnimationFrame(() => {
+                if (pending !== entry) return;
+                restore();
+                frame = requestAnimationFrame(() => { if (pending === entry) restore(); });
+            });
+            timer = setTimeout(() => { if (pending === entry) { restore(); cancel(); } }, 160);
+        }
+
+        function currentScope(entry) {
+            if (entry.scope.isConnected) return entry.scope;
+            return entry.groupId ? document.querySelector(`[data-message-group-id="${CSS.escape(entry.groupId)}"]`) : null;
+        }
+
+        function restore() {
+            const entry = pending;
+            if (!entry || composing || entry.room !== getRoomId()) return;
+            let editor = entry.editor;
+            if (!editor.isConnected) {
+                const scope = currentScope(entry);
+                if (!scope) return;
+                const replacements = queryAllIncludingRoot(scope, CSP_REPLY_EDITOR)
+                    .filter(el => editorFor(el) === el && (el.tagName === 'TEXTAREA') === entry.plain);
+                if (replacements.length !== 1) return;
+                editor = replacements[0];
+            }
+            const focused = document.activeElement === editor;
+            if (!focused && (editor === entry.editor || document.activeElement !== document.body)) return;
+            if (entry.plain) {
+                if (editor.value !== entry.text) return;
+                if (!focused) editor.focus({ preventScroll: true });
+                if (editor.selectionStart !== entry.start || editor.selectionEnd !== entry.end ||
+                    (entry.start !== entry.end && editor.selectionDirection !== entry.direction)) {
+                    editor.setSelectionRange(entry.start, entry.end, entry.direction);
+                }
+            } else {
+                const map = richTextMap(editor);
+                if (map.text !== entry.text) return;
+                const a = map.pointAt(entry.anchor), f = map.pointAt(entry.focus);
+                if (!a || !f) return;
+                if (!focused) editor.focus({ preventScroll: true });
+                const sel = document.getSelection();
+                if (sel && (sel.anchorNode !== a.node || sel.anchorOffset !== a.offset ||
+                    sel.focusNode !== f.node || sel.focusOffset !== f.offset)) {
+                    sel.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
+                }
+            }
+        }
+
+        const listen = (name, handler) => document.addEventListener(name, handler, true);
+        for (const name of ['pointerdown', 'touchstart', 'keydown', 'beforeinput', 'contextmenu', 'selectstart']) listen(name, cancel);
+        listen('compositionstart', () => { cancel(); composing = true; });
+        listen('compositionend', () => { composing = false; });
+        listen('focusin', event => {
+            if (pending && event.target !== pending.editor &&
+                (pending.editor.isConnected || !currentScope(pending)?.contains(event.target) || !editorFor(event.target))) cancel();
+        });
+        listen('click', capture);
+        listen('input', capture);
+    }
+
     function hasReplyEditor(scope) {
         if (!scope) return false;
         const visibleEditor = editor => !editor.closest('[hidden],[inert],[aria-hidden="true"]')
@@ -15521,6 +15692,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         installV35Ui();
         applySceneVisibilityState(isEnabled());
         bindImageActionDelegates();
+        bindReplyCaret();
         migrateSceneImagesToIndexedDb().finally(() => scheduleInject(220));
         scheduleInject(0);
         cspCompactLayout.addEventListener('change', () => {
