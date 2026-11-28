@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.9
+// @version      5.7.10
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.9: 제외 태그 프리셋에 영어 이름과 한국어 설명을 함께 표시.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.10: 장면별 삽화 기록의 장수 제한을 해제하고 여러 장 생성 시 수량을 선택합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.9';
+    const CSP_VERSION = '5.7.10';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -3020,9 +3020,7 @@ director.lightingIntent:
                 if (item.imageId && String(item.imageUrl || '').startsWith('data:')) delete item.imageUrl;
                 if (String(item.imageUrl || '').startsWith('blob:')) delete item.imageUrl;
             });
-            record.history = record.history
-                .filter(item => item && (item.imageId || item.imageUrl))
-                .slice(-CSP_MAX_IMAGE_HISTORY);
+            record.history = record.history.filter(item => item && (item.imageId || item.imageUrl));
             record.currentIndex = clampHistoryIndex(record);
             syncCurrentImageFieldsFromHistory(record);
         }
@@ -3086,7 +3084,7 @@ director.lightingIntent:
 
     // v5.3.0: 저장공간이 부족할 때 최근 기록만 남겨 다시 저장한다(saveSceneRecords·이미지 마이그레이션 공용).
     // 잘려 나간 기록의 IndexedDB 이미지/프롬프트 보관본도 함께 정리한다. 전부 실패하면 null.
-    function pruneSceneRecordsToFit(storageKey, compact, roomId, keepCounts = [20, 12, 8, 5, 3, 1, 0]) {
+    function pruneSceneRecordsToFit(storageKey, compact, roomId, keepCounts = [20, 12, 8, 5, 3, 1]) {
         const entries = Object.entries(compact || {}).sort(([, a], [, b]) => Number(a?.createdAt || 0) - Number(b?.createdAt || 0));
         for (const keepCount of keepCounts) {
             const pruned = keepCount > 0 ? Object.fromEntries(entries.slice(-keepCount)) : {};
@@ -3127,12 +3125,8 @@ director.lightingIntent:
                     cache(result.pruned);
                     showToast(`⚠️ 저장공간이 부족해서 이 방 삽화 기록을 최근 ${result.keepCount}개만 보관했어요.`);
                 } else {
-                    try {
-                        localStorage.removeItem(getSceneRecordsKey(roomId));
-                    } catch (_) {}
-                    cache({});
-                    cleanupPrunedSceneRecords(compact, {}, roomId);
-                    showToast('⚠️ 삽화 기록 저장 실패: 브라우저 저장공간이 가득 찼어요. 저장소 관리를 실행해 주세요.');
+                    invalidateSceneRecordsCache(roomId);
+                    throw new Error('삽화 기록을 저장할 공간이 부족합니다. 저장 공간을 확보한 뒤 다시 시도해 주세요.');
                 }
             }
         }
@@ -3143,8 +3137,6 @@ director.lightingIntent:
     function makeStoredImageId(messageKey, roomId = getRoomId()) {
         return `${roomId}::${messageKey}`;
     }
-
-    const CSP_MAX_IMAGE_HISTORY = 3;
 
     function makeHistoryImageId(messageKey, roomId = getRoomId()) {
         return `${makeStoredImageId(messageKey, roomId)}::${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -3193,7 +3185,7 @@ director.lightingIntent:
     function normalizeSceneRecordHistory(record, messageKey = '') {
         if (!record || typeof record !== 'object') return record;
 
-        let history = Array.isArray(record.history)
+        const history = Array.isArray(record.history)
             ? record.history.filter(item => item && (item.imageId || item.imageUrl))
             : [];
 
@@ -3206,15 +3198,6 @@ director.lightingIntent:
             if (record.folderFileName) item.folderFileName = record.folderFileName;
             if (record.promptArchiveId) item.promptArchiveId = record.promptArchiveId;
             if (item.imageId || item.imageUrl) history.push(item);
-        }
-
-        if (history.length > CSP_MAX_IMAGE_HISTORY) {
-            const removedHistory = history.slice(0, -CSP_MAX_IMAGE_HISTORY);
-            history = history.slice(-CSP_MAX_IMAGE_HISTORY);
-            removedHistory.forEach(item => {
-                if (item?.imageId) deleteStoredImage(item.imageId).catch(() => {});
-                if (item?.promptArchiveId) deletePromptArchiveById(item.promptArchiveId).catch(() => {});
-            });
         }
 
         record.history = history;
@@ -3235,12 +3218,6 @@ director.lightingIntent:
         return history[clampHistoryIndex(record)] || null;
     }
 
-    function isSceneHistoryFull(record) {
-        normalizeSceneRecordHistory(record);
-        const history = Array.isArray(record?.history) ? record.history : [];
-        return history.length >= CSP_MAX_IMAGE_HISTORY;
-    }
-
     function getSceneHistoryCount(record) {
         normalizeSceneRecordHistory(record);
         return Array.isArray(record?.history) ? record.history.length : 0;
@@ -3251,31 +3228,13 @@ director.lightingIntent:
         if (!targetBox) return;
 
         const effectiveRecord = record || getSceneRecords()[messageKey];
-        const full = !!effectiveRecord && isSceneHistoryFull(effectiveRecord);
         const count = effectiveRecord ? getSceneHistoryCount(effectiveRecord) : 0;
 
         const selector = `.csp-generated-scene-image[data-message-key="${CSS.escape(messageKey)}"]`;
         const boxes = targetBox.parentElement ? Array.from(targetBox.parentElement.querySelectorAll(selector)) : [targetBox];
-        const buttons = boxes.flatMap(group => Array.from(group.querySelectorAll('.csp-image-reroll-btn, .csp-image-edit-btn')));
-        buttons.forEach(btn => {
-            btn.disabled = full;
-            btn.classList.toggle('is-disabled', full);
-            if (btn.classList.contains('csp-image-edit-btn')) {
-                btn.title = full
-                    ? `리롤 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼어요. 휴지통으로 이미지를 지우면 리롤 설정을 다시 열 수 있어요.`
-                    : '리롤 설정';
-                btn.setAttribute('aria-label', full ? '리롤 설정 비활성화' : '리롤 설정');
-            } else {
-                btn.title = full
-                    ? `리롤 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼어요. 휴지통으로 이미지를 지우면 다시 리롤할 수 있어요.`
-                    : '리롤';
-                btn.setAttribute('aria-label', full ? '리롤 비활성화' : '리롤');
-            }
-        });
-
         boxes.forEach(group => {
             group.setAttribute('data-csp-history-count', String(count));
-            group.setAttribute('data-csp-history-full', full ? 'true' : 'false');
+            group.setAttribute('data-csp-history-full', 'false');
         });
     }
 
@@ -3297,11 +3256,6 @@ director.lightingIntent:
         normalizeSceneRecordHistory(record, messageKey);
         if (!imageUrl) return null;
         record.history = Array.isArray(record.history) ? record.history : [];
-        // v5.3.0: 꽉 찬 기록은 IndexedDB에 2MB를 썼다가 바로 지우지 말고 먼저 거른다.
-        if (record.history.length >= CSP_MAX_IMAGE_HISTORY) {
-            throw new Error(`리롤 기록은 최대 ${CSP_MAX_IMAGE_HISTORY}장까지 보관돼요. 휴지통으로 이미지를 지운 뒤 다시 생성해 주세요.`);
-        }
-
         const item = { createdAt: Date.now(), outputKind: record.plan?.outputKind || 'illustration' };
         if (Number.isInteger(paragraphIndex) && paragraphIndex >= 0) item.paragraphIndex = paragraphIndex;
         if (String(imageUrl).startsWith('data:')) {
@@ -3349,6 +3303,12 @@ director.lightingIntent:
         }
 
         const records = getSceneRecords(roomId);
+        const latest = normalizeSceneRecordHistory(records[messageKey], messageKey);
+        if (latest && latest !== record && currentHistoryItem) {
+            record.history = [...latest.history.filter(item => !matchesSceneHistoryItem(item, currentHistoryItem)), currentHistoryItem];
+            record.currentIndex = record.history.length - 1;
+            syncCurrentImageFieldsFromHistory(record);
+        }
         records[messageKey] = record;
         saveSceneRecords(records, { roomId });
         if (finalPlan.outputKind === 'comic') {
@@ -3383,9 +3343,8 @@ director.lightingIntent:
         }
     }
 
-    function matchesInlineSceneItem(card, item) {
+    function matchesSceneHistoryItem(saved, item) {
         if (!item) return false;
-        const saved = card.__cspImageItem;
         return item.imageId
             ? saved?.imageId === item.imageId
             : !saved?.imageId && saved?.imageUrl === item.imageUrl && saved?.createdAt === item.createdAt;
@@ -3434,7 +3393,7 @@ director.lightingIntent:
                 groups.set(paragraphIndex, group);
             }
 
-            const previousIndex = availableCards.findIndex(card => matchesInlineSceneItem(card, item));
+            const previousIndex = availableCards.findIndex(card => matchesSceneHistoryItem(card.__cspImageItem, item));
             let card = previousIndex < 0 ? null : availableCards.splice(previousIndex, 1)[0];
             if (!card) {
                 card = document.createElement('div');
@@ -5227,7 +5186,7 @@ director.lightingIntent:
                             changed = true;
                         }
                     }
-                    record.history = record.history.filter(item => item && (item.imageId || item.imageUrl)).slice(-CSP_MAX_IMAGE_HISTORY);
+                    record.history = record.history.filter(item => item && (item.imageId || item.imageUrl));
                     record.currentIndex = clampHistoryIndex(record);
                     syncCurrentImageFieldsFromHistory(record);
                 }
@@ -7346,7 +7305,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
             if (!count && (record.imageId || record.imageUrl)) count = 1;
             if (!count) return;
             sceneCount++;
-            imageCount += Math.min(count, CSP_MAX_IMAGE_HISTORY);
+            imageCount += count;
         });
         return { sceneCount, imageCount };
     }
@@ -9677,10 +9636,6 @@ ${JSON.stringify(safePlan, null, 2)}
         const nextRecords = getSceneRecords(roomId);
         const concurrent = normalizeSceneRecordHistory(nextRecords[messageKey], messageKey);
         if (concurrent) {
-            if (isSceneHistoryFull(concurrent)) {
-                if (currentHistoryItem.imageId) await deleteStoredImage(currentHistoryItem.imageId);
-                throw new Error(`이 장면에 삽화가 이미 ${CSP_MAX_IMAGE_HISTORY}장 있어요.`);
-            }
             record.paragraphIndex = concurrent.paragraphIndex;
             record.history = [...concurrent.history, currentHistoryItem];
             record.currentIndex = record.history.length - 1;
@@ -9805,11 +9760,6 @@ ${JSON.stringify(safePlan, null, 2)}
         }
 
         if (editBtn) {
-            if (record && isSceneHistoryFull(record)) {
-                refreshImageActionState(messageKey, box, record);
-                showToast(`⚠️ 리롤 기록은 최대 ${CSP_MAX_IMAGE_HISTORY}장이에요. 휴지통으로 이미지를 지우면 리롤 설정을 다시 열 수 있어요.`);
-                return;
-            }
             await openV35StudioFromRecord(messageKey, index);
             return;
         }
@@ -9961,13 +9911,6 @@ ${JSON.stringify(safePlan, null, 2)}
             return;
         }
 
-        // 이미 삽화가 있으면 스튜디오 생성·리롤처럼 기록에 추가하므로, 기록이 꽉 찼으면 분석(API 호출) 전에 멈춘다.
-        const existingRecord = getSceneRecords(workTarget.roomId)[workTarget.messageKey];
-        if (existingRecord && isSceneHistoryFull(existingRecord)) {
-            showToast(`⚠️ 이 삽화 기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 휴지통으로 이미지 하나를 지운 뒤 다시 빠른 생성을 실행해 주세요.`);
-            return;
-        }
-
         const global = getGlobalSettings();
         const room = getRoomSettings();
         const naiSettings = Object.assign({}, getDefaultGlobalSettings().naiSettings, global.naiSettings || {});
@@ -10048,7 +9991,7 @@ ${JSON.stringify(safePlan, null, 2)}
                 if (isCurrentCspWorkTarget(workTarget)) {
                     if (!box?.isConnected) await reapplySavedScene(markdown, null, null, workTarget.messageKey);
                     try { if (plan?.outputKind !== 'comic') commitCurrentSceneStateFromPlan(plan); } catch (stateErr) { console.warn('[Crack Scene Painter] Visual Context state commit skipped:', stateErr); }
-                    showToast(`🖼️ 퀵 생성 이미지를 기록에 추가했어요 (${getSceneHistoryCount(record)}/${CSP_MAX_IMAGE_HISTORY})`);
+                    showToast(`🖼️ 퀵 생성 이미지를 기록에 추가했어요 (총 ${getSceneHistoryCount(record)}장)`);
                 } else {
                     showToast('🖼️ 생성한 삽화를 원래 방의 갤러리에 저장했어요.');
                 }
@@ -11398,7 +11341,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         }
     }
 
-    // 스튜디오가 열려 있는 동안 기록 원본(data URL)을 imageId별로 한 번만 IndexedDB에서 읽는다(최대 기록 장수만큼, closeV35에서 비움).
+    // 스튜디오가 열려 있는 동안 기록 원본(data URL)을 imageId별로 한 번만 IndexedDB에서 읽는다(최근 원본 3장만 보관하고 closeV35에서 비움).
     const cspV35ImageSrcCache = new Map();
     function getV35StudioImageSrc(rec, index) {
         const id = String(rec?.history?.[index]?.imageId || '');
@@ -11407,7 +11350,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
             const drop = () => { if (cspV35ImageSrcCache.get(id) === pending) cspV35ImageSrcCache.delete(id); };
             const pending = getRecordImageSrc(rec, index).then(src => { if (!src) drop(); return src; }, err => { drop(); throw err; });
             cspV35ImageSrcCache.set(id, pending);
-            while (cspV35ImageSrcCache.size > CSP_MAX_IMAGE_HISTORY) cspV35ImageSrcCache.delete(cspV35ImageSrcCache.keys().next().value);
+            while (cspV35ImageSrcCache.size > 3) cspV35ImageSrcCache.delete(cspV35ImageSrcCache.keys().next().value);
         }
         return cspV35ImageSrcCache.get(id);
     }
@@ -11475,7 +11418,7 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
         if(prev&&prev!==slot&&prev.__v35Src===s.currentImageSrc){slot.replaceWith(prev);return}
         slot.__v35Src=s.currentImageSrc;slot.src=s.currentImageSrc;
     }
-    function renderV35Studio(){if(!cspV35Session)return;const s=cspV35Session,reused=reuseV35StudioRoot(s),keepFocus=reused?captureV35Focus(reused.app):null,scrollTop=reused?.app.querySelector('.studio')?.scrollTop,quickOffset=reused?.app.querySelector('.studio-quick')?.scrollLeft,prevImg=reused?reused.app.querySelector('#v35-main-img'):null,{root,app}=reused||mountV35();root.__v35Session=s;root.dataset.view='studio';const model=v35Model(),fam=getNaiModelCapability(model).family,uc=normalizeNaiUcPresetForModel(s.generation.ucPreset,model),subOpen=isV35SubtitleOpen(s);app.innerHTML=`<div class="v35-top"><div class="v35-brand">🎨 장면 삽화 <small>스튜디오</small></div><div class="studio-quick"><select class="select" id="v35-q-model" style="width:175px">${buildNaiModelOptionsHtml(model)}</select><select class="select" id="v35-q-size" style="width:145px"><option value="portrait" ${s.generation.width==832&&s.generation.height==1216?'selected':''}>832 × 1216</option><option value="square" ${s.generation.width==1024&&s.generation.height==1024?'selected':''}>1024 × 1024</option><option value="landscape" ${s.generation.width==1216&&s.generation.height==832?'selected':''}>1216 × 832</option><option value="custom">직접 입력</option></select>${fam==='v5'?`<select class="select" id="v35-q-quality" style="width:130px"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>품질 · 없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>품질 · 라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>품질 · 표준</option></select>`:`<button class="btn" id="v35-q-quality-toggle">품질 태그 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<select class="select" id="v35-q-uc" style="width:160px">${buildNaiUcPresetOptionsHtml(uc,model)}</select><div class="grow"></div>${v35QuotaChipHtml()}${v35BudgetChipHtml()}${v35CostChipHtml()}</div><button class="btn ghost" id="v35-gallery-open">🖼 갤러리</button><button class="btn ghost" id="v35-settings-open">⚙ 설정</button><button class="iconbtn" id="v35-close">×</button></div><div class="studio ${s.tool?'panel':''}"><div class="rail"><button class="iconbtn ${s.tool==='scene'?'active':''}" data-tool="scene" title="장면">🎬</button><button class="iconbtn ${s.tool==='characters'?'active':''}" data-tool="characters" title="캐릭터">👥</button><button class="iconbtn ${s.tool==='context'?'active':''}" data-tool="context" title="장면 정보">🌐</button><div class="grow"></div><button class="iconbtn ${s.tool==='raw'?'active':''}" data-tool="raw" title="원문 / 디버그">⌘</button></div>${s.tool?'<aside class="context-panel" id="v35-tool-panel"></aside>':''}<main class="output"><div class="canvas-wrap"><div class="canvas" id="v35-canvas" style="--iw:${Number(s.generation.width)||832};--ih:${Number(s.generation.height)||1216}">${s.currentImageSrc?`<img id="v35-main-img">${subOpen?'<canvas id="v35-sub-canvas" class="sub-canvas" title="클릭해서 대사 입력"></canvas>':''}<div class="canvas-tools"><button class="iconbtn glass" id="v35-view">⛶</button><button class="iconbtn glass" id="v35-download">↓</button><button type="button" class="iconbtn glass" id="v35-delete-image" title="선택한 이미지 삭제" aria-label="선택한 이미지 삭제" ${s.currentHistoryIndex == null || !['idle','ready'].includes(s.status) ? 'disabled' : ''}>🗑</button></div>`:`<div class="canvas-empty"><strong>생성 준비 완료</strong>장면 분석이 끝났습니다.<br>프롬프트를 확인하고 생성해 주세요.</div>`}${s.positionMode?v35PositionOverlayHtml(s):''}${!['idle','ready'].includes(s.status)&&!s.error?`<div class="loading"><div class="loading-card"><div class="spinner"></div><strong>${escapeHtml(s.statusMessage||'처리 중…')}</strong></div></div>`:''}</div>${s.error?`<div style="position:absolute;left:24px;right:24px;bottom:24px;padding:12px;border:1px solid var(--danger);border-radius:12px;background:var(--sf);color:var(--danger)">${escapeHtml(s.error)}</div>`:''}</div>${subOpen?v35SubtitleDockHtml(s):`<div class="film"><div class="film-label">🎞 장면</div><div id="v35-film" style="display:flex;gap:6px;align-items:center"></div><div class="grow"></div><button class="btn ghost tiny" id="v35-film-all">전체 기록 보기 →</button></div>`}</main><aside class="inspector"><div class="inspector-tabs"><button class="tab ${s.inspector==='prompt'?'active':''}" data-inspector="prompt">✍ 프롬프트</button><button class="tab ${s.inspector==='generate'?'active':''}" data-inspector="generate">⚙ 생성</button></div><div class="inspector-body" id="v35-inspector"></div></aside></div><div class="bottom"><button class="btn" id="v35-comic-mode"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화</button><button class="btn" id="v35-reanalyze" ${s.markdown?'':'disabled title="화면에 원래 메시지가 없어서 다시 분석할 수 없습니다."'}>↻ 요청 재분석</button><button class="btn ${subOpen?'is-on':''}" id="v35-subtitle" ${s.currentImageSrc?'':'disabled'} title="이미지 하단에 영화 자막 넣기">💬 텍스트 편집</button><span class="help" id="v35-dirty">${s.promptDirty||s.negativeDirty||s.characterDirty?'● 프롬프트 수정됨':''}</span><div class="nai-usage" id="v35-nai-usage" title="클릭해서 노벨AI 할당량/안라스 새로고침"><span class="nai-usage-label">${fam==='v5'?'V5 할당량':'NAI'}</span>${fam==='v5'?'<span class="nai-usage-track"><i class="nai-usage-fill"></i></span>':''}<b class="nai-usage-pct">…</b><span class="nai-usage-anlas">안라스 …</span></div><div class="grow"></div><button class="btn" id="v35-reroll" ${s.currentImageSrc?'':'disabled'}>🎲 같은 설정으로 리롤${v35CostSuffixHtml()}</button><button class="btn ${v35GenerateToneClass()}" id="v35-generate">${v35GenerateLabelHtml()}</button>${s.markdown ? '<button class="btn" id="v35-generate-batch" title="답변에서 다른 장면을 골라 최대 세 장 만들기" ' + (['idle','ready'].includes(s.status) ? '' : 'disabled') + '>여러 장 생성</button>' : ''}</div>`;placeV35MainImage(root,s,prevImg);bindV35Studio(root);renderV35ToolPanel(root);renderV35Inspector(root);renderV35Film(root);bindV35CanvasFit(root);bindV35Subtitle(root);restoreV35Focus(app,keepFocus);if(scrollTop)app.querySelector('.studio').scrollTop=scrollTop;if(quickOffset)app.querySelector('.studio-quick').scrollLeft=quickOffset;refreshV35NaiUsage(root);hydrateV35CurrentImageFromHistory(s)}
+    function renderV35Studio(){if(!cspV35Session)return;const s=cspV35Session,reused=reuseV35StudioRoot(s),keepFocus=reused?captureV35Focus(reused.app):null,scrollTop=reused?.app.querySelector('.studio')?.scrollTop,quickOffset=reused?.app.querySelector('.studio-quick')?.scrollLeft,prevImg=reused?reused.app.querySelector('#v35-main-img'):null,{root,app}=reused||mountV35();root.__v35Session=s;root.dataset.view='studio';const model=v35Model(),fam=getNaiModelCapability(model).family,uc=normalizeNaiUcPresetForModel(s.generation.ucPreset,model),subOpen=isV35SubtitleOpen(s);app.innerHTML=`<div class="v35-top"><div class="v35-brand">🎨 장면 삽화 <small>스튜디오</small></div><div class="studio-quick"><select class="select" id="v35-q-model" style="width:175px">${buildNaiModelOptionsHtml(model)}</select><select class="select" id="v35-q-size" style="width:145px"><option value="portrait" ${s.generation.width==832&&s.generation.height==1216?'selected':''}>832 × 1216</option><option value="square" ${s.generation.width==1024&&s.generation.height==1024?'selected':''}>1024 × 1024</option><option value="landscape" ${s.generation.width==1216&&s.generation.height==832?'selected':''}>1216 × 832</option><option value="custom">직접 입력</option></select>${fam==='v5'?`<select class="select" id="v35-q-quality" style="width:130px"><option value="none" ${s.generation.v5QualityPreset==='none'?'selected':''}>품질 · 없음</option><option value="light" ${s.generation.v5QualityPreset==='light'?'selected':''}>품질 · 라이트</option><option value="standard" ${s.generation.v5QualityPreset==='standard'?'selected':''}>품질 · 표준</option></select>`:`<button class="btn" id="v35-q-quality-toggle">품질 태그 · ${s.generation.qualityToggle!==false?'켜짐':'꺼짐'}</button>`}<select class="select" id="v35-q-uc" style="width:160px">${buildNaiUcPresetOptionsHtml(uc,model)}</select><div class="grow"></div>${v35QuotaChipHtml()}${v35BudgetChipHtml()}${v35CostChipHtml()}</div><button class="btn ghost" id="v35-gallery-open">🖼 갤러리</button><button class="btn ghost" id="v35-settings-open">⚙ 설정</button><button class="iconbtn" id="v35-close">×</button></div><div class="studio ${s.tool?'panel':''}"><div class="rail"><button class="iconbtn ${s.tool==='scene'?'active':''}" data-tool="scene" title="장면">🎬</button><button class="iconbtn ${s.tool==='characters'?'active':''}" data-tool="characters" title="캐릭터">👥</button><button class="iconbtn ${s.tool==='context'?'active':''}" data-tool="context" title="장면 정보">🌐</button><div class="grow"></div><button class="iconbtn ${s.tool==='raw'?'active':''}" data-tool="raw" title="원문 / 디버그">⌘</button></div>${s.tool?'<aside class="context-panel" id="v35-tool-panel"></aside>':''}<main class="output"><div class="canvas-wrap"><div class="canvas" id="v35-canvas" style="--iw:${Number(s.generation.width)||832};--ih:${Number(s.generation.height)||1216}">${s.currentImageSrc?`<img id="v35-main-img">${subOpen?'<canvas id="v35-sub-canvas" class="sub-canvas" title="클릭해서 대사 입력"></canvas>':''}<div class="canvas-tools"><button class="iconbtn glass" id="v35-view">⛶</button><button class="iconbtn glass" id="v35-download">↓</button><button type="button" class="iconbtn glass" id="v35-delete-image" title="선택한 이미지 삭제" aria-label="선택한 이미지 삭제" ${s.currentHistoryIndex == null || !['idle','ready'].includes(s.status) ? 'disabled' : ''}>🗑</button></div>`:`<div class="canvas-empty"><strong>생성 준비 완료</strong>장면 분석이 끝났습니다.<br>프롬프트를 확인하고 생성해 주세요.</div>`}${s.positionMode?v35PositionOverlayHtml(s):''}${!['idle','ready'].includes(s.status)&&!s.error?`<div class="loading"><div class="loading-card"><div class="spinner"></div><strong>${escapeHtml(s.statusMessage||'처리 중…')}</strong></div></div>`:''}</div>${s.error?`<div style="position:absolute;left:24px;right:24px;bottom:24px;padding:12px;border:1px solid var(--danger);border-radius:12px;background:var(--sf);color:var(--danger)">${escapeHtml(s.error)}</div>`:''}</div>${subOpen?v35SubtitleDockHtml(s):`<div class="film"><div class="film-label">🎞 장면</div><div id="v35-film" style="display:flex;gap:6px;align-items:center"></div><div class="grow"></div><button class="btn ghost tiny" id="v35-film-all">전체 기록 보기 →</button></div>`}</main><aside class="inspector"><div class="inspector-tabs"><button class="tab ${s.inspector==='prompt'?'active':''}" data-inspector="prompt">✍ 프롬프트</button><button class="tab ${s.inspector==='generate'?'active':''}" data-inspector="generate">⚙ 생성</button></div><div class="inspector-body" id="v35-inspector"></div></aside></div><div class="bottom"><button class="btn" id="v35-comic-mode"><svg class="csp-comic-icon" style="display:inline-block;width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;color:inherit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="1.3"/><path d="M7.5 7.5h5a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-2L8 14v-1.5h-.5A1.5 1.5 0 0 1 6 11V9a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="m15 17 3-3m0 3h1"/></svg> 만화</button><button class="btn" id="v35-reanalyze" ${s.markdown?'':'disabled title="화면에 원래 메시지가 없어서 다시 분석할 수 없습니다."'}>↻ 요청 재분석</button><button class="btn ${subOpen?'is-on':''}" id="v35-subtitle" ${s.currentImageSrc?'':'disabled'} title="이미지 하단에 영화 자막 넣기">💬 텍스트 편집</button><span class="help" id="v35-dirty">${s.promptDirty||s.negativeDirty||s.characterDirty?'● 프롬프트 수정됨':''}</span><div class="nai-usage" id="v35-nai-usage" title="클릭해서 노벨AI 할당량/안라스 새로고침"><span class="nai-usage-label">${fam==='v5'?'V5 할당량':'NAI'}</span>${fam==='v5'?'<span class="nai-usage-track"><i class="nai-usage-fill"></i></span>':''}<b class="nai-usage-pct">…</b><span class="nai-usage-anlas">안라스 …</span></div><div class="grow"></div><button class="btn" id="v35-reroll" ${s.currentImageSrc?'':'disabled'}>🎲 같은 설정으로 리롤${v35CostSuffixHtml()}</button><button class="btn ${v35GenerateToneClass()}" id="v35-generate">${v35GenerateLabelHtml()}</button>${s.markdown ? '<button class="btn" id="v35-generate-batch" title="생성할 장수를 정하고 서로 다른 문단에 삽화를 추가합니다" ' + (['idle','ready'].includes(s.status) ? '' : 'disabled') + '>여러 장 생성</button>' : ''}</div>`;placeV35MainImage(root,s,prevImg);bindV35Studio(root);renderV35ToolPanel(root);renderV35Inspector(root);renderV35Film(root);bindV35CanvasFit(root);bindV35Subtitle(root);restoreV35Focus(app,keepFocus);if(scrollTop)app.querySelector('.studio').scrollTop=scrollTop;if(quickOffset)app.querySelector('.studio-quick').scrollLeft=quickOffset;refreshV35NaiUsage(root);hydrateV35CurrentImageFromHistory(s)}
     function renderV35ToolPanel(root){
         const p=root.querySelector('#v35-tool-panel'),s=cspV35Session;
         if(!p||!s.tool)return;
@@ -11936,15 +11879,6 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         if (!s?.markdown || !['idle', 'ready'].includes(s.status) || !isCurrentCspWorkTarget(s.workTarget)) return;
         const { roomId, messageKey } = s.workTarget;
         const record = normalizeSceneRecordHistory(getSceneRecords(roomId)[messageKey], messageKey);
-        const remaining = CSP_MAX_IMAGE_HISTORY - (record?.history?.length || 0);
-        const paragraphs = getParagraphs(s.markdown);
-        if (!remaining || !paragraphs.length) {
-            v35Toast(remaining ? '분석할 문단이 없어요.' : '이 답변은 이미 삽화가 세 장 있어요.', 'info');
-            return;
-        }
-        const limit = Math.min(remaining, paragraphs.length);
-        if (!confirm(`이 답변에서 다른 장면을 골라 최대 ${limit}장 생성할까요? NovelAI 생성 비용은 한 장씩 적용돼요.`)) return;
-
         const controller = new AbortController();
         const signal = controller.signal;
         const assertTarget = () => {
@@ -11965,13 +11899,25 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             const global = getGlobalSettings();
             const room = getRoomSettings();
             const settings = { ...s.generation, model: v35Model(), seed: '' };
+            const paragraphs = getParagraphs(s.markdown);
             const occupied = record ? await getInlineScenePlacements(record) : [];
+            assertTarget();
             const maxParagraphIndex = Math.max(0, getInsertableContentBlocks(s.markdown).length - 1);
             const occupiedIndexes = new Set(occupied.map(index => Math.max(0, Math.min(Math.trunc(Number(index) || 0), maxParagraphIndex))));
             const candidates = new Set(paragraphs.map(item => item.index).filter(index => !occupiedIndexes.has(index)));
-            const count = Math.min(limit, candidates.size);
-            if (!count) {
-                v35Toast('다른 삽화를 넣을 문단이 없어요.', 'info');
+            if (!candidates.size) {
+                v35Toast('새 삽화를 넣을 빈 문단이 없습니다.', 'info');
+                return;
+            }
+            const maximum = candidates.size;
+            const answer = window.prompt(
+                `최대 몇 장 생성할까요? (1~${maximum}장)\n빈 문단에 한 장씩 배치하며, NovelAI 생성 비용은 실제 생성한 장수만큼 적용됩니다.`,
+                String(Math.min(3, maximum))
+            );
+            if (answer === null) return;
+            const count = Number(answer.trim());
+            if (!Number.isSafeInteger(count) || count < 1 || count > maximum) {
+                v35Toast(`1~${maximum} 사이의 정수를 입력해 주세요.`, 'info');
                 return;
             }
             const request = getGeminiGenerateContentRequestConfig(global);
@@ -12000,7 +11946,6 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             for (const plan of plans) {
                 assertTarget();
                 const current = getSceneRecords(roomId)[messageKey];
-                if (isSceneHistoryFull(current)) break;
                 if (current && (await getInlineScenePlacements(current)).some(index => Number(index) === plan.insertAfterParagraph)) continue;
                 assertTarget();
                 s.status = 'generating';
@@ -12039,8 +11984,6 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         if(!isCurrentCspWorkTarget(workTarget)){v35Toast('대화방이나 답변이 바뀌었어요. 원래 메시지에서 다시 열어 주세요.','error',0);return;}
         const roomId=workTarget.roomId;
         const renderCurrent=()=>{if(cspV35Session===s&&roomId===getRoomId())renderV35Studio();};
-        const beforeRecord=s.messageKey?normalizeSceneRecordHistory(getSceneRecords(roomId)[s.messageKey],s.messageKey):null;
-        if(beforeRecord&&isSceneHistoryFull(beforeRecord)){v35Toast(`이 장면 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼습니다. 이미지의 휴지통 버튼으로 한 장 지운 뒤 생성해 주세요.`,'error',0);return}
         s.error='';s.status='prompting';s.statusMessage='프롬프트 구성 중…';renderCurrent();
         try{
             const req=v35PromptRequest();
@@ -12709,18 +12652,13 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         return 'a시네마 없음 · 기본 고딕으로 표시';
     }
 
-    function v35SubtitleHistoryFull(s) {
-        const rec = s?.messageKey ? getSceneRecords()[s.messageKey] : null;
-        return !!rec && isSceneHistoryFull(rec);
-    }
-
     function v35SubtitleDockHtml(s) {
-        const sub = getV35SubtitleState(s), font = cspSubtitleFont, full = v35SubtitleHistoryFull(s);
+        const sub = getV35SubtitleState(s), font = cspSubtitleFont;
         return `<div class="subdock">
 <div class="subdock-main"><textarea class="ta sub-input" id="v35-sub-text" rows="2" maxlength="${CSP_SUBTITLE_MAX_CHARS}" placeholder="대사를 입력해 주세요. 길면 영화 자막처럼 두 줄로 자동 정리됩니다." spellcheck="false">${escapeHtml(sub.text)}</textarea>
 <div class="subdock-side"><div class="subseg" role="group" aria-label="자막 색">${['white', 'yellow'].map(c => `<button type="button" class="${sub.color === c ? 'on' : ''}" data-sub-color="${c}" aria-pressed="${sub.color === c}"><i style="background:${CSP_SUBTITLE_COLORS[c]}"></i>${c === 'white' ? '흰색' : '노란색'}</button>`).join('')}</div>
 <div class="subfont"><span class="help" id="v35-sub-font">${escapeHtml(v35SubtitleFontLabel(font))}</span><label class="btn ghost tiny" title="a시네마 등 TTF · OTF · WOFF 파일">폰트 불러오기<input type="file" id="v35-sub-font-file" accept=".ttf,.otf,.woff,.woff2" hidden></label><button type="button" class="btn ghost tiny" id="v35-sub-font-reset" ${font?.source === 'user' ? '' : 'hidden'}>기본으로</button></div></div></div>
-<div class="subdock-actions"><span class="help">${full ? `기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 차서 PNG 다운로드만 가능합니다` : '영화 자막 프리셋 · 하단 중앙 · Ctrl+Enter 저장'}</span><span class="help" id="v35-sub-count">${Array.from(sub.text).length} / ${CSP_SUBTITLE_MAX_CHARS}</span><div class="grow"></div><button type="button" class="btn ghost" id="v35-sub-close">닫기</button><button type="button" class="btn" id="v35-sub-download">↓ PNG 다운로드</button><button type="button" class="btn primary" id="v35-sub-save" ${full ? 'disabled' : ''} title="원본은 남기고 자막 이미지를 이 장면 기록에 추가합니다">자막 이미지 저장</button></div></div>`;
+<div class="subdock-actions"><span class="help">영화 자막 프리셋 · 하단 중앙 · Ctrl+Enter 저장</span><span class="help" id="v35-sub-count">${Array.from(sub.text).length} / ${CSP_SUBTITLE_MAX_CHARS}</span><div class="grow"></div><button type="button" class="btn ghost" id="v35-sub-close">닫기</button><button type="button" class="btn" id="v35-sub-download">↓ PNG 다운로드</button><button type="button" class="btn primary" id="v35-sub-save" title="원본은 남기고 자막 이미지를 이 장면 기록에 추가합니다">자막 이미지 저장</button></div></div>`;
     }
 
     function toggleV35Subtitle(open) {
@@ -12770,7 +12708,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         textarea?.addEventListener('keydown', e => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                 e.preventDefault();
-                saveV35Subtitle(v35SubtitleHistoryFull(s) ? 'download' : 'history');
+                saveV35Subtitle('history');
             }
         });
         canvas.addEventListener('click', () => textarea?.focus());
@@ -12846,7 +12784,6 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             if (roomId !== getRoomId()) throw new Error('대화방이 바뀌었어요. 원래 방에서 다시 열어 주세요.');
             const record = s.messageKey ? normalizeSceneRecordHistory(getSceneRecords(roomId)[s.messageKey], s.messageKey) : null;
             if (!record?.history?.length) throw new Error('이 이미지의 저장 기록을 찾지 못했어요. PNG 다운로드로 저장해 주세요.');
-            if (isSceneHistoryFull(record)) throw new Error(`이 장면 기록이 ${CSP_MAX_IMAGE_HISTORY}장까지 찼어요. PNG 다운로드로 저장하거나, 텍스트 편집을 닫고 썸네일을 우클릭해 하나를 삭제해 주세요.`);
             // 자막 이미지도 원본과 같은 프롬프트 기록을 이어받아 정보·리롤이 그대로 동작한다.
             const selected = cspComicClone(record);
             selected.currentIndex = s.currentHistoryIndex ?? clampHistoryIndex(record);
@@ -13921,7 +13858,6 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         try {
             const record=getSceneRecords()[messageKey];
             if(!record)throw new Error('리롤할 이미지 기록을 찾지 못했어요.');
-            if(isSceneHistoryFull(record))throw new Error(`기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 이미지 하나를 삭제해 주세요.`);
             const selected=cspComicClone(record);
             normalizeSceneRecordHistory(selected,messageKey);
             if(index!==null)selected.currentIndex=Math.max(0,Math.min(Number(index)||0,selected.history.length-1));
@@ -14219,8 +14155,6 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         if(!isNaiV5Model(s.generation.model)) throw new Error('만화 모드는 NAI V5를 선택해 주세요.');
         if(!s.restoredOnly) cspComicTargetValid(s);
         if(s.roomId!==getRoomId()) throw new Error('대화방이 바뀌었어요.');
-        const existing=getSceneRecords()[s.messageKey];
-        if(existing&&isSceneHistoryFull(existing)) throw new Error(`기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 이미지 하나를 삭제해 주세요.`);
         cspComicValidate(s.plan,s.input);
         if(s.plan.status!=='ready') throw new Error('콘티에 확인이 필요한 내용이 있어요.');
         const ps=s.promptOverride?cspComicClone(s.promptOverride):cspComicCompile(s);
@@ -15081,7 +15015,6 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
         const records = getSceneRecords(s.roomId);
         const record = normalizeSceneRecordHistory(records[s.messageKey], s.messageKey);
         if (!record) throw new Error('적용할 씬 이미지 기록을 찾지 못했어요.');
-        if (isSceneHistoryFull(record)) throw new Error(`이미지 기록이 ${CSP_MAX_IMAGE_HISTORY}장으로 가득 찼어요. 기존 기록 하나를 삭제한 뒤 적용해 주세요.`);
         const imageId = `${cspMixerId('csp-mixer-render')}-image`;
         await putStoredImage(imageId, rendered.dataUrl);
         const item = {
