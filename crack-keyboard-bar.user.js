@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 키보드 위 검은 띠 우회
 // @namespace    https://github.com/root1213-evd/userscripts
-// @version      1.1.0
-// @description  키보드에 맞춰 전체화면 채팅 영역을 조절하고, 입력창이 가려질 때 작성 중인 줄을 화면 위에 표시합니다.
+// @version      1.2.0
+// @description  크랙 로고 옆에서 전체화면을 전환하고 키보드에 맞춰 채팅 영역을 조절합니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
 // @noframes
@@ -15,21 +15,15 @@
   const fieldSelector = 'textarea, input[type="text"], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"]';
   const hintAttributes = ['placeholder', 'data-placeholder', 'aria-label'];
   const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;right:8px;top:max(52px,env(safe-area-inset-top));z-index:2147483647;';
+  host.style.cssText = 'position:fixed;left:calc(50% + 38px);top:calc(env(safe-area-inset-top, 0px) + 28px);transform:translateY(-50%);z-index:2147483647;line-height:0;';
   const shadow = host.attachShadow({mode: 'open'});
   const button = document.createElement('button');
   button.type = 'button';
-  button.style.cssText = 'font:500 13px/1.2 system-ui;color:white;background:#242424;border:1px solid #747474;border-radius:18px;padding:8px 12px;cursor:pointer;';
+  button.style.cssText = 'font:500 12px/1.2 system-ui;color:white;background:#242424;border:1px solid #747474;border-radius:18px;white-space:nowrap;padding:6px 8px;cursor:pointer;';
   shadow.append(button);
-  const preview = document.createElement('div');
-  preview.style.cssText = 'position:fixed;left:12px;right:12px;top:max(96px,env(safe-area-inset-top));max-height:20vh;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;background:#202020;color:white;border:1px solid #777;border-radius:10px;padding:8px 12px;font:16px/1.45 system-ui;pointer-events:none;';
-  preview.setAttribute('aria-hidden', 'true');
-  preview.hidden = true;
-  shadow.append(preview);
   const chatFields = new WeakSet();
   let scheduled = false;
-  let unfocusedHeight = 0;
-  let lastWidth = 0;
+  let logo;
   let restoreViewport;
 
   function fitViewport(enable) {
@@ -57,55 +51,45 @@
     };
   }
 
-  function clearPreview() {
-    preview.hidden = true;
-    if (preview.textContent) preview.textContent = '';
+  function logoBounds(element) {
+    if (!element?.isConnected) return null;
+    const rect = element.getBoundingClientRect();
+    const center = rect.left + rect.width / 2;
+    if (rect.width < 24 || rect.width > 165 || rect.height < 9 || rect.height > 64 ||
+        rect.top < -2 || rect.bottom > 142 || Math.abs(center - window.innerWidth / 2) > 45) return null;
+    return rect;
   }
 
-  function updatePreview() {
-    if (document.fullscreenElement !== document.documentElement) {
-      clearPreview();
-      return;
+  function placeButton() {
+    if (!host.isConnected) return;
+    let rect = logoBounds(logo);
+    if (!rect) {
+      // Hit-test the center of the top bar; logos may be inline SVG, images or text.
+      const x = Math.round(window.innerWidth / 2);
+      for (let y = 8; !rect && y <= 120; y += 6) {
+        for (const hit of document.elementsFromPoint(x, y)) {
+          const graphic = hit.closest('svg,img,picture,canvas');
+          const candidate = graphic || hit;
+          const bounds = logoBounds(candidate);
+          if (!bounds) continue;
+          const name = [candidate.getAttribute('aria-label'), candidate.getAttribute('alt'),
+            candidate.getAttribute('src'), candidate.textContent?.slice(0, 60)].join(' ');
+          const inTopBar = candidate.closest('header,nav,[role="banner"],a[href="/"]');
+          if (!/크랙|crack|logo/i.test(name) && !(graphic && (inTopBar || (bounds.width >= bounds.height * 1.5 && y <= 74)))) continue;
+          logo = candidate;
+          rect = bounds;
+          break;
+        }
+      }
     }
-    const viewport = window.visualViewport;
-    const height = viewport?.height || window.innerHeight;
-    const top = viewport?.offsetTop || 0;
-    const field = document.activeElement;
-    if (lastWidth !== window.innerWidth || !chatFields.has(field)) {
-      unfocusedHeight = height;
-      lastWidth = window.innerWidth;
-    }
-    if (!chatFields.has(field)) {
-      clearPreview();
-      return;
-    }
-    const keyboard = navigator.virtualKeyboard?.boundingRect;
-    const bottom = keyboard?.height ? Math.min(top + height, keyboard.top) : top + height;
-    const bounds = field.getBoundingClientRect();
-    const measured = keyboard?.height > 0 || unfocusedHeight - height > 80;
-    if (measured && bounds.top >= top && bounds.bottom <= bottom) {
-      clearPreview();
-      return;
-    }
-
-    // Some fullscreen Edge builds report an unchanged viewport with the IME open.
-    // Show the draft independently of the site's clipped composer in that case.
-    const value = typeof field.value === 'string' ? field.value : field.innerText;
-    if (!value) {
-      clearPreview();
-      return;
-    }
-    if (preview.textContent !== value) preview.textContent = value;
-    preview.hidden = false;
-    preview.scrollTop = preview.scrollHeight;
+    host.style.left = rect ? Math.round(rect.right + 5) + 'px' : 'calc(50% + 38px)';
+    host.style.top = rect ? Math.round(rect.top + rect.height / 2) + 'px' : 'calc(env(safe-area-inset-top, 0px) + 28px)';
   }
 
   function updateButton() {
     const active = document.fullscreenElement === document.documentElement;
     fitViewport(active);
-    unfocusedHeight = window.visualViewport?.height || window.innerHeight;
-    lastWidth = window.innerWidth;
-    updatePreview();
+    schedule();
     button.textContent = active ? '전체화면 해제' : '전체화면';
     button.setAttribute('aria-pressed', String(active));
   }
@@ -125,7 +109,7 @@
     found ||= document.fullscreenElement === document.documentElement;
     if (found && !host.isConnected) document.body.append(host);
     if (!found && host.isConnected) host.remove();
-    updatePreview();
+    placeButton();
   }
 
   function schedule() {
@@ -147,13 +131,10 @@
   });
   document.addEventListener('fullscreenchange', updateButton);
   document.addEventListener('focusin', schedule);
-  document.addEventListener('focusout', clearPreview);
-  document.addEventListener('input', updatePreview, true);
-  document.addEventListener('compositionend', updatePreview, true);
-  window.addEventListener('resize', updatePreview);
-  window.visualViewport?.addEventListener('resize', updatePreview);
-  window.visualViewport?.addEventListener('scroll', updatePreview);
-  navigator.virtualKeyboard?.addEventListener('geometrychange', updatePreview);
+  window.addEventListener('resize', schedule);
+  document.addEventListener('scroll', schedule, {capture: true, passive: true});
+  window.visualViewport?.addEventListener('resize', schedule);
+  document.addEventListener('load', schedule, true);
   new MutationObserver(schedule).observe(document.body, {
     childList: true, subtree: true, attributes: true, attributeFilter: hintAttributes
   });
