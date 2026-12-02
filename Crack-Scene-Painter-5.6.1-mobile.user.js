@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.19
+// @version      5.7.20
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.19: 여러 장 생성 시 준비된 삽화부터 생성하며 추가 장면을 동시에 분석합니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.20: 응답 삭제 후에도 남은 응답의 삽화와 문단 위치를 복원합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.19';
+    const CSP_VERSION = '5.7.20';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -1204,7 +1204,7 @@
     }
 
     function captureCspWorkTarget(markdown = null, messageKey = '') {
-        return { roomId: getRoomId(), markdown, messageKey: messageKey || (markdown ? getMessageKey(markdown) : ''), text: markdown ? cleanMarkdownText(markdown) : '' };
+        return { roomId: getRoomId(), markdown, replyBinding: markdown ? getReplyIdentity(markdown).binding : null, messageKey: messageKey || (markdown ? getMessageKey(markdown) : ''), text: markdown ? cleanMarkdownText(markdown) : '' };
     }
 
     function isCurrentCspWorkTarget(target) {
@@ -3053,6 +3053,7 @@ director.lightingIntent:
         };
 
         if (record.replyOwner) compact.replyOwner = record.replyOwner;
+        if (record.replyBinding) compact.replyBinding = record.replyBinding;
         if (archiveId) compact.promptArchiveId = archiveId;
         if (record.imageId) compact.imageId = record.imageId;
         if (record.imageUrl && !String(record.imageUrl).startsWith('data:') && !String(record.imageUrl).startsWith('blob:')) {
@@ -3085,7 +3086,7 @@ director.lightingIntent:
         });
     }
 
-    // v5.3.0: 저장공간이 부족할 때 최근 기록만 남겨 다시 저장한다(saveSceneRecords·이미지 마이그레이션 공용).
+    // 새 기록을 저장할 공간이 부족할 때 최근 기록만 남겨 다시 저장한다.
     // 잘려 나간 기록의 IndexedDB 이미지/프롬프트 보관본도 함께 정리한다. 전부 실패하면 null.
     function pruneSceneRecordsToFit(storageKey, compact, roomId, keepCounts = [20, 12, 8, 5, 3, 1]) {
         const entries = Object.entries(compact || {}).sort(([, a], [, b]) => Number(a?.createdAt || 0) - Number(b?.createdAt || 0));
@@ -3121,6 +3122,12 @@ director.lightingIntent:
             if (err?.cspUndecodable) {
                 // v5.3.0: 압축을 풀지 못한 기존 기록은 잘라내거나 지우지 않는다.
                 showToast(`⚠️ ${err.message}`);
+            } else if (options.skipPromptArchiveWrite) {
+                // The disk copy is intact. Keep this restored association for the current page.
+                console.warn('[Crack Scene Painter] reply metadata will be retried on a later save:', err);
+            } else if (!isQuotaExceededError(err)) {
+                invalidateSceneRecordsCache(roomId);
+                throw err;
             } else {
                 console.warn('[Crack Scene Painter] localStorage save failed, pruning scene records:', err);
                 const result = pruneSceneRecordsToFit(getSceneRecordsKey(roomId), compact, roomId);
@@ -5248,7 +5255,8 @@ director.lightingIntent:
     async function migrateSceneImagesToIndexedDb() {
         const keys = Object.keys(localStorage).filter(key => key.startsWith(`${CSP_PREFIX}_scene_records_`));
         for (const storageKey of keys) {
-            const records = getLocalJsonStorage(storageKey, {});
+            const original = localStorage.getItem(storageKey);
+            const records = decodeLocalJsonValue(original, {}, storageKey);
             const roomPart = storageKey.replace(`${CSP_PREFIX}_scene_records_`, '') || getRoomId();
             let changed = false;
             for (const [messageKey, record] of Object.entries(records)) {
@@ -5294,14 +5302,12 @@ director.lightingIntent:
                 }
             }
             // v5.3.0: 실제로 옮긴 이미지가 있을 때만 다시 저장한다(평소에는 매 로드마다 방을 다시 쓰지 않음).
-            if (!changed) continue;
+            if (!changed || localStorage.getItem(storageKey) !== original) continue;
             const compact = stripLargeImageFields(records, { roomId: roomPart });
             try {
                 setLocalJsonStorage(storageKey, compact);
             } catch (err) {
-                console.warn('[Crack Scene Painter] migration localStorage save failed, pruning large records:', err);
-                // 자동 마이그레이션은 방 기록을 전부 비우지 않는다(0개 단계 제외).
-                if (!err?.cspUndecodable) pruneSceneRecordsToFit(storageKey, compact, roomPart, [20, 12, 8, 5, 3, 1]);
+                console.warn('[Crack Scene Painter] deferred image migration; original records retained:', err);
             }
             // 현재 방이면 메모리 캐시가 옮기기 전 기록을 계속 쓰지 않도록 비운다.
             if (roomPart === getRoomId()) {
@@ -5572,19 +5578,27 @@ director.lightingIntent:
 
     const CSP_REPLY_ID_ATTRIBUTES = ['data-active-message-id', 'data-response-id', 'data-reply-id', 'data-message-id'];
 
+    function replyDigest(text) {
+        let second = 2166136261;
+        for (let i = 0; i < text.length; i++) second = Math.imul(second ^ text.charCodeAt(i), 16777619);
+        return `${text.length}-${hashText(text)}-${(second >>> 0).toString(36)}`;
+    }
+
     function getReplyIdentity(markdown) {
         return readCspMessagePart('replyIdentity', markdown, () => {
             const group = getMessageGroupContainer(markdown);
             const groupId = group?.getAttribute('data-message-group-id')?.trim() || '';
             const groupKey = groupId ? `msg_${hashText(groupId)}` : '';
             const prefix = `reply_${encodeURIComponent(groupId)}:`;
+            let explicitId = '', messageId = '', legacyId = '';
             for (let node = markdown; node; node = node.parentElement) {
                 for (const attr of CSP_REPLY_ID_ATTRIBUTES) {
-                    const id = node.getAttribute(attr)?.trim();
-                    // A turn ID can also appear as data-message-id on the outer wrapper.
-                    if (id && !(attr === 'data-message-id' && id === groupId)) {
-                        return { key: prefix + 'id:' + encodeURIComponent(id), groupKey, id };
-                    }
+                    const value = node.getAttribute(attr)?.trim();
+                    if (!value || (attr === 'data-message-id' && value === groupId)) continue;
+                    legacyId ||= value;
+                    if (value === groupId) continue;
+                    if (attr === 'data-message-id' || /^\d+$/.test(value)) messageId ||= value;
+                    else explicitId ||= value;
                 }
                 if (node === group || (!group && node === markdown)) break;
             }
@@ -5603,17 +5617,80 @@ director.lightingIntent:
             const media = parts.length || code.length ? [] : Array.from(markdown.querySelectorAll('img[src], a[href]'))
                 .filter(el => !isScenePainterNode(el))
                 .map(el => el.getAttribute('src') || el.getAttribute('href'));
-            const text = JSON.stringify([parts, code, media]);
-            // Two independent hashes plus length keep the persisted key short.
-            let second = 2166136261;
-            for (let i = 0; i < text.length; i++) second = Math.imul(second ^ text.charCodeAt(i), 16777619);
-            return { key: prefix + `body:${text.length}-${hashText(text)}-${(second >>> 0).toString(36)}`, groupKey, id: '' };
+            const oldBody = replyDigest(JSON.stringify([parts, code, media]));
+            // Framework wrappers can change when a reroll is promoted to the only reply.
+            const body = replyDigest(JSON.stringify([parts.join('').replace(/\s+/g, ''), code, media]));
+            const id = explicitId || messageId;
+            const binding = { body, groupId, explicitId, messageId };
+            const key = explicitId ? 'reply_:uid:' + encodeURIComponent(explicitId)
+                : prefix + (messageId ? 'msg:' + encodeURIComponent(messageId) + ':' : '') + 'content:' + body;
+            const oldSuffix = legacyId ? ':id:' + encodeURIComponent(legacyId) : ':body:' + oldBody;
+            return { key, groupKey, id, binding, oldBody, oldSuffix, oldKey: prefix.slice(0, -1) + oldSuffix };
         });
     }
 
+    // Keep the physical record key: history entries, image blobs and mixer projects use it.
+    // Resolve a remounted reply against records from this room only. Ties stay in the gallery.
+    function findReplyRecordKey(records, identity, markdown) {
+        const { key, oldKey, oldBody, oldSuffix, binding } = identity;
+        if (records[key]) return key;
+        let match = '', best = 0, paragraphKeys;
+        for (const [storedKey, record] of Object.entries(records)) {
+            if (!record) continue;
+            const saved = record.replyBinding;
+            const owner = record.replyOwner || storedKey;
+            let score = 0;
+            if (saved) {
+                if (saved.explicitId && binding.explicitId && saved.explicitId !== binding.explicitId) continue;
+                if (binding.explicitId && saved.explicitId === binding.explicitId) score = 6;
+                else if (saved.body === binding.body) {
+                    const sameGroup = saved.groupId === binding.groupId;
+                    if (sameGroup && saved.messageId && binding.messageId && saved.messageId !== binding.messageId) continue;
+                    if (!sameGroup && saved.groupId) {
+                        const priorGroup = document.querySelector(`[data-message-group-id="${CSS.escape(saved.groupId)}"]`);
+                        const priorReply = priorGroup && getDirectMarkdown(priorGroup);
+                        if (priorReply && getReplyIdentity(priorReply).binding.body === saved.body) continue;
+                    }
+                    score = sameGroup ? 5 : 3;
+                }
+            } else if (owner.startsWith('reply_')) {
+                // 5.7.17–19 included the group in both the ID and the body keys.
+                if (owner === oldKey && (binding.explicitId || !identity.id || !record.history?.some(item => item.placementAnchor)
+                    || legacyGroupMatchesReply(record, markdown, ''))) score = 5;
+                else if (owner.endsWith(':body:' + oldBody) || (binding.explicitId && owner.endsWith(oldSuffix))) score = 3;
+                else if (identity.id && record.plan?.contextSnapshot?.currentTurnMessageId === identity.id) score = 2;
+                else if (owner.includes(':id:') && !binding.explicitId && best <= 1) {
+                    // A 5.7.19 ID can disappear altogether. Recover only if saved placement
+                    // hashes account for the whole surviving reply, not just a shared opening.
+                    paragraphKeys ??= sceneBlockKeys(getInsertableContentBlocks(markdown)).filter(Boolean);
+                    if (legacyAnchorsCoverReply(record, paragraphKeys)) score = 1;
+                }
+            }
+            if (score > best) { best = score; match = storedKey; }
+            else if (score && score === best) match = '';
+        }
+        return match;
+    }
+
+    function legacyAnchorsCoverReply(record, keys) {
+        if (!keys.length || !record.history?.length) return false;
+        const covered = new Set();
+        for (const item of record.history) {
+            const anchor = item.placementAnchor;
+            if (!anchor) return false;
+            const left = anchor.left || '', right = anchor.right || '';
+            const index = left ? keys.indexOf(left) : -1;
+            if (left && (index < 0 || keys.indexOf(left, index + 1) >= 0)) return false;
+            if ((keys[index + 1] || '') !== right) return false;
+            if (left) covered.add(index);
+            if (right) covered.add(index + 1);
+        }
+        return covered.size === keys.length;
+    }
+
     function getMessageKey(markdown) {
-        const { key, groupKey } = getReplyIdentity(markdown);
-        return groupKey && getSceneRecords()[groupKey]?.replyOwner === key ? groupKey : key;
+        const identity = getReplyIdentity(markdown);
+        return findReplyRecordKey(getSceneRecords(), identity, markdown) || identity.key;
     }
 
     function legacyGroupMatchesReply(record, markdown, id) {
@@ -5634,13 +5711,27 @@ director.lightingIntent:
     }
 
     function migrateLegacyMessageRecord(records, markdown, checkLegacy) {
-        const { key, groupKey, id } = getReplyIdentity(markdown);
-        if (records[key]) return { key, record: records[key] };
+        const identity = getReplyIdentity(markdown);
+        const { key, groupKey, id, binding } = identity;
+        const storedKey = findReplyRecordKey(records, identity, markdown);
+        if (storedKey) {
+            const record = records[storedKey];
+            const previous = record.replyBinding;
+            const migrated = !previous || previous.body !== binding.body || previous.groupId !== binding.groupId
+                || (!!binding.explicitId && previous.explicitId !== binding.explicitId)
+                || (!!binding.messageId && previous.messageId !== binding.messageId);
+            if (migrated) record.replyBinding = {
+                ...binding,
+                explicitId: binding.explicitId || previous?.explicitId || '',
+                messageId: binding.messageId || previous?.messageId || ''
+            };
+            return { key: storedKey, record, migrated };
+        }
         const old = groupKey && records[groupKey];
-        if (old?.replyOwner === key) return { key: groupKey, record: old };
-        if (old && !old.replyOwner && legacyGroupMatchesReply(old, markdown, id)) {
+        if (old && !old.replyOwner && !old.replyBinding && legacyGroupMatchesReply(old, markdown, id)) {
             // Keep the old storage key so existing mixer projects and image references still resolve.
             old.replyOwner = key;
+            old.replyBinding = binding;
             return { key: groupKey, record: old, migrated: true };
         }
         if (checkLegacy) {
@@ -5653,6 +5744,7 @@ director.lightingIntent:
             for (const oldKey of candidates) {
                 if (!records[oldKey]) continue;
                 records[key] = records[oldKey];
+                records[key].replyBinding = binding;
                 delete records[oldKey];
                 return { key, record: records[key], migrated: true };
             }
@@ -6482,7 +6574,7 @@ director.lightingIntent:
         const root = group || bubble;
         const candidates = Array.from(root.querySelectorAll?.('.wrtn-markdown') || [])
             .filter(isMainMarkdown)
-            .filter(md => !md.closest('button'));
+            .filter(md => !md.closest('button, [hidden], [inert], [aria-hidden="true"]'));
 
         if (!candidates.length) return null;
 
@@ -9803,6 +9895,7 @@ ${JSON.stringify(safePlan, null, 2)}
         const blocks = isCurrentCspWorkTarget(workTarget) ? getInsertableContentBlocks(markdown) : [];
         const paragraphIndex = Math.max(0, Math.trunc(Number(plan.insertAfterParagraph) || 0));
         const record = {
+            replyBinding: workTarget.replyBinding,
             paragraphIndex: blocks.length ? Math.min(paragraphIndex, blocks.length - 1) : paragraphIndex,
             mode,
             plan,
@@ -11122,7 +11215,15 @@ ${JSON.stringify(safePlan, null, 2)}
         const messageScopes = new Set();
         const paintedReplies = new Set();
         for (const mutation of mutations) {
-            if (mutationOwnsOnlyCspNodes(mutation)) continue;
+            if (mutationOwnsOnlyCspNodes(mutation)) {
+                // React may discard just our inline boxes while reconciling a surviving reply.
+                // Only restore removals, and only if that reply still has a saved record.
+                if (mutation.type === 'childList' && mutation.target.matches?.('.wrtn-markdown') &&
+                    Array.from(mutation.removedNodes).some(node => node.classList?.contains('csp-generated-scene-image'))) {
+                    paintedReplies.add(mutation.target);
+                }
+                continue;
+            }
             const target = getMutationElement(mutation.target);
             if (mutation.type === 'attributes' && !target?.closest?.('[data-message-group-id],.wrtn-markdown')) continue;
             const group = target?.closest?.('[data-message-group-id]');
@@ -11136,6 +11237,7 @@ ${JSON.stringify(safePlan, null, 2)}
             collectAssistantMutationScopes(mutation).forEach(scope => messageScopes.add(scope));
         }
         for (const reply of paintedReplies) {
+            if (!reply.isConnected || deferReplyUpdates(reply)) continue;
             const key = getMessageKey(reply);
             removeOtherReplyImages(reply, key);
             if (isEnabled() && getSceneRecords()[key]) enqueueSceneRestore(reply, key);
