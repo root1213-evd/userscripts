@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.21
+// @version      5.7.22
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.21: 여러 장 생성 시 전체 장면을 새로 분석하고 공통 배경 정보는 한 번만 전송합니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.22: 응답 본문을 수정해도 기존 문단 삽화를 유지합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.21';
+    const CSP_VERSION = '5.7.22';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -3453,6 +3453,7 @@ director.lightingIntent:
         // Older records get their anchor the first time their message is displayed.
         const records = getSceneRecords(roomId);
         const liveHistory = records[messageKey]?.history;
+        rememberIllustratedReply(target, messageKey);
         let anchored = false;
         history.forEach((item, index) => {
             if (item.placementAnchor || !liveHistory) return;
@@ -5633,7 +5634,9 @@ director.lightingIntent:
     // Resolve a remounted reply against records from this room only. Ties stay in the gallery.
     function findReplyRecordKey(records, identity, markdown) {
         const { key, oldKey, oldBody, oldSuffix, binding } = identity;
-        if (records[key]) return key;
+        // A body-based storage key may still name the text from before an edit.
+        const direct = records[key]?.replyBinding;
+        if (records[key] && (!direct || (binding.explicitId ? direct.explicitId === binding.explicitId : direct.body === binding.body))) return key;
         let match = '', best = 0, paragraphKeys;
         for (const [storedKey, record] of Object.entries(records)) {
             if (!record) continue;
@@ -5688,9 +5691,16 @@ director.lightingIntent:
         return covered.size === keys.length;
     }
 
+    function unusedReplyKey(records, base) {
+        let key = base;
+        for (let suffix = 1; records[key]; suffix++) key = base + ':' + suffix;
+        return key;
+    }
+
     function getMessageKey(markdown) {
         const identity = getReplyIdentity(markdown);
-        return findReplyRecordKey(getSceneRecords(), identity, markdown) || identity.key;
+        const records = getSceneRecords();
+        return findReplyRecordKey(records, identity, markdown) || unusedReplyKey(records, identity.key);
     }
 
     function legacyGroupMatchesReply(record, markdown, id) {
@@ -5712,7 +5722,7 @@ director.lightingIntent:
 
     function migrateLegacyMessageRecord(records, markdown, checkLegacy) {
         const identity = getReplyIdentity(markdown);
-        const { key, groupKey, id, binding } = identity;
+        const { groupKey, id, binding } = identity;
         const storedKey = findReplyRecordKey(records, identity, markdown);
         if (storedKey) {
             const record = records[storedKey];
@@ -5727,6 +5737,7 @@ director.lightingIntent:
             };
             return { key: storedKey, record, migrated };
         }
+        const key = unusedReplyKey(records, identity.key);
         const old = groupKey && records[groupKey];
         if (old && !old.replyOwner && !old.replyBinding && legacyGroupMatchesReply(old, markdown, id)) {
             // Keep the old storage key so existing mixer projects and image references still resolve.
@@ -10368,6 +10379,93 @@ ${JSON.stringify(safePlan, null, 2)}
     const CSP_REPLY_DIALOG = 'dialog[open],[role="dialog"],[aria-modal="true"]';
     const cspDeferredEditScopes = new Set();
 
+    // Only carry ownership across an observed native edit, never across arbitrary text changes (rerolls).
+    const illustratedEditSources = new Map();
+    let illustratedEditRoom = '';
+    let illustratedEdit = null;
+
+    function editTextSignature(text) {
+        const visible = String(text || '').replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^\s*(?:[-+]|\d+[.)])\s+/gm, '');
+        const normalized = normalizeCspMatchText(visible).replace(/\s+/g, '');
+        return normalized ? replyDigest(normalized) : '';
+    }
+
+    function rememberIllustratedReply(markdown, key) {
+        const room = getRoomId();
+        if (illustratedEditRoom !== room) {
+            illustratedEditSources.clear();
+            illustratedEditRoom = room;
+        }
+        const binding = getReplyIdentity(markdown).binding;
+        const previous = illustratedEditSources.get(key);
+        if (previous?.body === binding.body && previous.groupId === binding.groupId) return;
+        illustratedEditSources.set(key, { key, ...binding, signature: editTextSignature(cleanMarkdownText(markdown)) });
+    }
+
+    function readReplyDraft(editor) {
+        if (editor.tagName === 'TEXTAREA') return editor.value;
+        if (editor.querySelector('.csp-generated-scene-image, .csp-image-history-row')) return cleanMarkdownText(editor);
+        return editor.innerText ?? editor.textContent;
+    }
+
+    function trackIllustratedEdit(editor, scope) {
+        if (!editor || !scope || illustratedEditRoom !== getRoomId()) return;
+        if (illustratedEdit?.room === getRoomId() && illustratedEdit.editor === editor) {
+            illustratedEdit.draft = readReplyDraft(editor);
+            return;
+        }
+        const draft = readReplyDraft(editor);
+        const signature = editTextSignature(draft);
+        if (!signature) return;
+        const groupId = getMessageGroupContainer(editor)?.getAttribute('data-message-group-id');
+        if (illustratedEdit && illustratedEdit.room === getRoomId() && !illustratedEdit.editor.isConnected
+            && (!groupId || illustratedEdit.source.groupId === groupId)
+            && signature === editTextSignature(illustratedEdit.draft)) {
+            illustratedEdit.editor = editor;
+            illustratedEdit.draft = draft;
+            illustratedEdit.closedAt = 0;
+            return;
+        }
+        const records = getSceneRecords();
+        const matches = Array.from(illustratedEditSources.values()).filter(source => source.signature === signature
+            && (!groupId || source.groupId === groupId) && records[source.key]?.replyBinding?.body === source.body);
+        illustratedEdit = matches.length === 1
+            ? { room: getRoomId(), source: matches[0], editor, initial: draft, draft, closedAt: 0 } : null;
+    }
+
+    function restoreIllustratedEdit() {
+        const edit = illustratedEdit;
+        if (!edit) return;
+        if (edit.room !== getRoomId()) { illustratedEdit = null; return; }
+        if (edit.editor.isConnected && hasReplyEditor(edit.editor)) return;
+        if (!edit.closedAt) edit.closedAt = Date.now();
+        if (Date.now() - edit.closedAt > 30000) { illustratedEdit = null; return; }
+        if (edit.draft === edit.initial) { illustratedEdit = null; return; }
+        const signature = editTextSignature(edit.draft);
+        if (!signature) return;
+        const { source } = edit;
+        const group = source.groupId && document.querySelector(`[data-message-group-id="${CSS.escape(source.groupId)}"]`);
+        const matches = queryAllIncludingRoot(group || document, '.wrtn-markdown')
+            .filter(md => isMainMarkdown(md) && !isUserMarkdown(md) && !md.closest('[hidden],[inert],[aria-hidden="true"]')
+                && !deferReplyUpdates(md) && editTextSignature(cleanMarkdownText(md)) === signature);
+        if (matches.length !== 1) return;
+        const markdown = matches[0], identity = getReplyIdentity(markdown);
+        const records = getSceneRecords(), record = records[source.key];
+        const owner = findReplyRecordKey(records, identity, markdown);
+        if (!record || (owner && owner !== source.key)) { illustratedEdit = null; return; }
+        illustratedEdit = null;
+        record.replyBinding = {
+            ...identity.binding,
+            explicitId: identity.binding.explicitId || source.explicitId,
+            messageId: identity.binding.messageId || source.messageId
+        };
+        saveSceneRecords(records, { roomId: edit.room, skipPromptArchiveWrite: true });
+        rememberIllustratedReply(markdown, source.key);
+        enqueueSceneRestore(markdown, source.key);
+        scheduleMessageInject(0, [markdown]);
+    }
+
     // Give the page's reply editor a chance to re-render after a native edit, then
     // restore the browser's post-edit selection if the same text is still present.
     function bindReplyCaret() {
@@ -10574,6 +10672,20 @@ ${JSON.stringify(safePlan, null, 2)}
             paragraphStart = null;
             cancel();
         }
+        for (const name of ['focusin', 'beforeinput', 'input', 'focusout']) listen(name, event => {
+            const editor = editorFor(event.target);
+            if (editor && isEnabled()) trackIllustratedEdit(editor, scopeFor(editor));
+        });
+        listen('keydown', event => {
+            if (event.key === 'Escape' && illustratedEdit?.editor === editorFor(event.target)) illustratedEdit = null;
+        });
+        listen('click', event => {
+            if (!illustratedEdit) return;
+            const button = event.target?.closest?.('button,[role="button"]');
+            const label = (button?.getAttribute('aria-label') || button?.textContent || '').trim();
+            if (/^(?:수정 취소|취소|cancel)$/i.test(label)) illustratedEdit = null;
+            else if (button && illustratedEdit.editor.isConnected) illustratedEdit.draft = readReplyDraft(illustratedEdit.editor);
+        });
         listen('selectionchange', checkParagraphSelection);
         for (const name of ['pointerdown', 'touchstart']) listen(name, () => { pointing = true; release(); });
         for (const name of ['pointerup', 'touchend']) listen(name, () => { pointing = false; });
@@ -10618,6 +10730,7 @@ ${JSON.stringify(safePlan, null, 2)}
     }
 
     function resumeReplyUpdates() {
+        restoreIllustratedEdit();
         for (const scope of cspDeferredEditScopes) {
             if (scope.isConnected && deferReplyUpdates(scope)) continue;
             cspDeferredEditScopes.delete(scope);
