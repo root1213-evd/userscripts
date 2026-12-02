@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.16
+// @version      5.7.17
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.16: 답변 편집 중 문단 첫머리의 커서가 윗문단 끝으로 튀는 현상을 보정합니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.17: 원래 응답과 리롤 응답에 삽화를 각각 고정합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.16';
+    const CSP_VERSION = '5.7.17';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -109,9 +109,8 @@
     let cspScrollIdleTimer = 0;
     let cspPendingScrollMenu = false;
     // v4.24.13: 새로고침 렉 방지용 저장 이미지 복원 분산 큐
-    let cspRestoreQueue = new Map();
-    // v4.24.14: 같은 markdown DOM의 중복 복원 예약은 key 계산 전 WeakSet으로 컷한다.
-    let cspRestoreQueuedMarkdowns = new WeakSet();
+    const cspRestoreQueue = new Map();
+
     let cspRestoreQuietTimer = 0;
     let cspRestoreFirstEnqueueAt = 0;
     let cspRestoreFlushing = false;
@@ -3051,6 +3050,7 @@ director.lightingIntent:
             createdAt: record.createdAt || Date.now()
         };
 
+        if (record.replyOwner) compact.replyOwner = record.replyOwner;
         if (archiveId) compact.promptArchiveId = archiveId;
         if (record.imageId) compact.imageId = record.imageId;
         if (record.imageUrl && !String(record.imageUrl).startsWith('data:') && !String(record.imageUrl).startsWith('blob:')) {
@@ -3517,7 +3517,7 @@ director.lightingIntent:
             card.__cspImagePending = true;
             try {
                 const src = await getStoredImage(imageId);
-                if (!src || !card.isConnected || deferReplyUpdates(target) || img.hasAttribute('src')) return;
+                if (!src || !card.isConnected || getRoomId() !== roomId || getMessageKey(target) !== messageKey || deferReplyUpdates(target) || img.hasAttribute('src')) return;
                 img.src = src;
                 card.hidden = false;
             } catch (err) {
@@ -3529,9 +3529,10 @@ director.lightingIntent:
     }
 
     // Keep the active prompt archive in sync after deleting an image.
-    async function applyCurrentSceneHistory(messageKey, records, record, box, roomId) {
+    async function applyCurrentSceneHistory(messageKey, record, box, roomId) {
         syncCurrentImageFieldsFromHistory(record);
         await cspComicHydrateSelectedRecord(record);
+        const records = getSceneRecords(roomId);
         records[messageKey] = record;
         saveSceneRecords(records, { roomId });
         if (roomId === getRoomId()) await refreshInlineSceneImages(messageKey, box, record);
@@ -3568,8 +3569,9 @@ director.lightingIntent:
 
         if (!record.history.length) {
             await deleteRecordPromptArchives(record);
-            delete records[messageKey];
-            saveSceneRecords(records, { roomId });
+            const latest = getSceneRecords(roomId);
+            delete latest[messageKey];
+            saveSceneRecords(latest, { roomId });
             if (roomId !== getRoomId()) return { removedAll: true, remaining: 0 };
             const scope = box?.parentElement || document;
             scope.querySelectorAll(`.csp-generated-scene-image[data-message-key="${CSS.escape(messageKey)}"], .csp-image-history-row[data-message-key="${CSS.escape(messageKey)}"]`)
@@ -3584,7 +3586,7 @@ director.lightingIntent:
         if (deleteIndex < previousCurrent) record.currentIndex = previousCurrent - 1;
         else if (deleteIndex === previousCurrent) record.currentIndex = Math.min(deleteIndex, record.history.length - 1);
         else record.currentIndex = previousCurrent;
-        await applyCurrentSceneHistory(messageKey, records, record, box, roomId);
+        await applyCurrentSceneHistory(messageKey, record, box, roomId);
         if (roomId === getRoomId()) markSceneButtons(messageKey, true);
 
         return { removedAll: false, remaining: record.history.length, currentIndex: clampHistoryIndex(record) };
@@ -5566,30 +5568,108 @@ director.lightingIntent:
         return hashText(text.slice(0, 1500));
     }
 
-    function getMessageKey(markdown) {
-        const groupId = String(getMessageGroupContainer(markdown)?.getAttribute?.('data-message-group-id') || '').trim();
-        if (groupId) return `msg_${hashText(groupId)}`;
-        const text = sceneAnchorText(markdown) || cleanMarkdownText(markdown);
-        return `text_${hashText(text.slice(0, 4000))}`;
+    const CSP_REPLY_ID_ATTRIBUTES = ['data-active-message-id', 'data-response-id', 'data-reply-id', 'data-message-id'];
+
+    function getReplyIdentity(markdown) {
+        return readCspMessagePart('replyIdentity', markdown, () => {
+            const group = getMessageGroupContainer(markdown);
+            const groupId = group?.getAttribute('data-message-group-id')?.trim() || '';
+            const groupKey = groupId ? `msg_${hashText(groupId)}` : '';
+            const prefix = `reply_${encodeURIComponent(groupId)}:`;
+            for (let node = markdown; node; node = node.parentElement) {
+                for (const attr of CSP_REPLY_ID_ATTRIBUTES) {
+                    const id = node.getAttribute(attr)?.trim();
+                    // A turn ID can also appear as data-message-id on the outer wrapper.
+                    if (id && !(attr === 'data-message-id' && id === groupId)) {
+                        return { key: prefix + 'id:' + encodeURIComponent(id), groupKey, id };
+                    }
+                }
+                if (node === group || (!group && node === markdown)) break;
+            }
+            // Read the entire reply, including its ending. Inline image controls are excluded.
+            const parts = [];
+            for (const node of markdown.childNodes) {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    const text = node.textContent.trim();
+                    if (text) parts.push(text);
+                } else if (node.nodeType === Node.ELEMENT_NODE && !isScenePainterNode(node)) {
+                    const text = sceneAnchorText(node);
+                    if (text) parts.push(text);
+                }
+            }
+            const code = Array.from(markdown.querySelectorAll('pre')).map(el => el.textContent);
+            const media = parts.length || code.length ? [] : Array.from(markdown.querySelectorAll('img[src], a[href]'))
+                .filter(el => !isScenePainterNode(el))
+                .map(el => el.getAttribute('src') || el.getAttribute('href'));
+            const text = JSON.stringify([parts, code, media]);
+            // Two independent hashes plus length keep the persisted key short.
+            let second = 2166136261;
+            for (let i = 0; i < text.length; i++) second = Math.imul(second ^ text.charCodeAt(i), 16777619);
+            return { key: prefix + `body:${text.length}-${hashText(text)}-${(second >>> 0).toString(36)}`, groupKey, id: '' };
+        });
     }
 
-    function migrateLegacyMessageRecord(records, markdown, checkLegacy = true) {
-        const key = getMessageKey(markdown);
-        if (!records || records[key]) return { key, record: records?.[key] || null, migrated: false };
-        if (key.startsWith('text_')) {
-            const originalKey = `text_${hashText(cleanMarkdownText(markdown).slice(0, 4000))}`;
-            if (records[originalKey]) {
-                records[key] = records[originalKey];
-                delete records[originalKey];
+    function getMessageKey(markdown) {
+        const { key, groupKey } = getReplyIdentity(markdown);
+        return groupKey && getSceneRecords()[groupKey]?.replyOwner === key ? groupKey : key;
+    }
+
+    function legacyGroupMatchesReply(record, markdown, id) {
+        const history = record.history || [];
+        const snapshotId = record.plan?.contextSnapshot?.currentTurnMessageId;
+        if (id && snapshotId && snapshotId !== id) return false;
+        if (history.length <= 1 && id && snapshotId === id) return true;
+        if (history.length <= 1 && record.plan?.comicEditor?.targetText && record.plan.comicEditor.targetText === cleanMarkdownText(markdown)) return true;
+        // Histories could contain images from different rerolls. Require evidence for every item.
+        if (!history.length || !history.every(item => item.placementAnchor)) return false;
+        const keys = sceneBlockKeys(getInsertableContentBlocks(markdown)).filter(Boolean);
+        return history.every(({ placementAnchor: { left, right } }) => {
+            if (!left && !right) return false;
+            if (!left) return keys[0] === right;
+            if (!right) return keys[keys.length - 1] === left;
+            return keys.some((key, i) => key === left && keys[i + 1] === right);
+        });
+    }
+
+    function migrateLegacyMessageRecord(records, markdown, checkLegacy) {
+        const { key, groupKey, id } = getReplyIdentity(markdown);
+        if (records[key]) return { key, record: records[key] };
+        const old = groupKey && records[groupKey];
+        if (old?.replyOwner === key) return { key: groupKey, record: old };
+        if (old && !old.replyOwner && legacyGroupMatchesReply(old, markdown, id)) {
+            // Keep the old storage key so existing mixer projects and image references still resolve.
+            old.replyOwner = key;
+            return { key: groupKey, record: old, migrated: true };
+        }
+        if (checkLegacy) {
+            const clean = cleanMarkdownText(markdown);
+            const anchor = sceneAnchorText(markdown) || clean;
+            const candidates = [];
+            if (!groupKey && anchor.length <= 4000) candidates.push(`text_${hashText(anchor)}`);
+            if (!groupKey && clean.length <= 4000) candidates.push(`text_${hashText(clean)}`);
+            if (clean.length <= 1500) candidates.push(getLegacyMessageKey(markdown));
+            for (const oldKey of candidates) {
+                if (!records[oldKey]) continue;
+                records[key] = records[oldKey];
+                delete records[oldKey];
                 return { key, record: records[key], migrated: true };
             }
         }
-        if (!checkLegacy) return { key, record: null, migrated: false };
-        const legacyKey = getLegacyMessageKey(markdown);
-        if (!legacyKey || !records[legacyKey]) return { key, record: null, migrated: false };
-        records[key] = records[legacyKey];
-        delete records[legacyKey];
-        return { key, record: records[key], migrated: true };
+        return { key, record: null };
+    }
+
+    function removeOtherReplyImages(markdown, key) {
+        for (const node of markdown.querySelectorAll('.csp-generated-scene-image, .csp-image-history-row')) {
+            if (node.dataset.messageKey !== key) node.remove();
+        }
+    }
+
+    function findRenderedReply(messageKey) {
+        const button = document.querySelector(`.csp-message-generate-btn[data-message-key="${CSS.escape(messageKey)}"]`);
+        if (!button) return null;
+        const group = getMessageGroupContainer(button);
+        const markdown = group ? getDirectMarkdown(group) : findPreviousMarkdown(button.closest('.csp-inline-action-footer'));
+        return markdown && getMessageKey(markdown) === messageKey ? markdown : null;
     }
 
     function sanitizeFileName(name) {
@@ -9766,6 +9846,13 @@ ${JSON.stringify(safePlan, null, 2)}
         const target = event.target;
         if (!target || !target.closest || target.closest(CSP_REPLY_EDITOR)) return;
 
+        const inlineBox = target.closest('.csp-generated-scene-image');
+        if (inlineBox && getMessageKey(inlineBox.closest('.wrtn-markdown') || inlineBox.parentElement) !== inlineBox.dataset.messageKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            inlineBox.remove();
+            return;
+        }
         const menuToggle = target.closest('.csp-image-menu-toggle');
         if (menuToggle) {
             event.preventDefault();
@@ -9926,7 +10013,7 @@ ${JSON.stringify(safePlan, null, 2)}
         }
 
         const workTarget = captureCspWorkTarget(markdown);
-        const key = button?.getAttribute('data-message-key') || getMessageKey(markdown);
+        const key = workTarget.messageKey;
         debugLog('image analysis requested', { key });
         button?.setAttribute('data-csp-loading', 'true');
         if (button) {
@@ -9984,7 +10071,7 @@ ${JSON.stringify(safePlan, null, 2)}
 
     async function runSpeedModeGeneration({ bubble, markdown, button }) {
         const workTarget = captureCspWorkTarget(markdown);
-        const messageKey = button?.getAttribute('data-message-key') || getMessageKey(markdown);
+        const messageKey = workTarget.messageKey;
         const taskKey = `${workTarget.roomId}:${messageKey}`;
         const activeTask = cspSpeedModeTasks.get(taskKey);
 
@@ -10428,12 +10515,11 @@ ${JSON.stringify(safePlan, null, 2)}
     }
 
     function enqueueSceneRestore(markdown, knownKey = '') {
-        if (!markdown?.isConnected || deferReplyUpdates(markdown) || cspRestoreQueuedMarkdowns.has(markdown)) return;
+        if (!markdown?.isConnected || deferReplyUpdates(markdown)) return;
         const key = knownKey || getMessageKey(markdown);
         if (!key) return;
         const roomId = getRoomId();
-        cspRestoreQueue.set(`${roomId}:${key}`, { markdown, key, roomId });
-        cspRestoreQueuedMarkdowns.add(markdown);
+        cspRestoreQueue.set(markdown, { markdown, key, roomId });
         if (!cspRestoreFirstEnqueueAt) cspRestoreFirstEnqueueAt = Date.now();
         scheduleSceneRestoreFlush();
     }
@@ -10464,8 +10550,7 @@ ${JSON.stringify(safePlan, null, 2)}
             for (const item of restoreItems) {
                 const markdown = item?.markdown;
                 const key = item?.key || '';
-                if (markdown) cspRestoreQueuedMarkdowns.delete(markdown);
-                if (!markdown || !markdown.isConnected || item.roomId !== getRoomId()) continue;
+                if (!markdown?.isConnected || item.roomId !== getRoomId() || getMessageKey(markdown) !== key) continue;
                 try {
                     if (markdown.querySelector('.csp-generated-scene-image')) {
                         const record = getSceneRecords()[key];
@@ -10584,8 +10669,7 @@ ${JSON.stringify(safePlan, null, 2)}
         const bubbles = Array.from(bubbleSet).sort(compareDocumentOrder);
         const records = getSceneRecords();
         const recordKeys = Object.keys(records || {});
-        const hasSceneRecords = recordKeys.length > 0;
-        const hasLegacyRecords = recordKeys.some(key => !key.startsWith('msg_') && !key.startsWith('text_'));
+        const hasLegacyRecords = recordKeys.some(key => !key.startsWith('msg_') && !key.startsWith('reply_'));
         let migratedRecords = false;
 
         bubbles.forEach(bubble => {
@@ -10611,28 +10695,16 @@ ${JSON.stringify(safePlan, null, 2)}
             } else if (footer && group) {
                 group.querySelector('.csp-mobile-message-footer')?.remove();
             }
+            const { key, record: existingRecord, migrated } = migrateLegacyMessageRecord(records, markdown, hasLegacyRecords);
+            migratedRecords ||= !!migrated;
+            removeOtherReplyImages(markdown, key);
             const hasGeneratedImage = !!markdown.querySelector('.csp-generated-scene-image');
-            const hasNormalButton = !!footer?.querySelector?.('.csp-message-generate-btn');
-            const hasSpeedButton = !!footer?.querySelector?.('.csp-message-speed-btn');
-            const hasComicButton = !!footer?.querySelector?.('.csp-message-comic-btn');
-
-            // 이미 이미지와 버튼이 모두 붙은 안정 상태면 messageKey hash 계산도 생략한다.
-            if (hasGeneratedImage && hasNormalButton && hasSpeedButton && hasComicButton) return;
-            // v4.24.14: 저장 기록이 없는 방에서 버튼도 이미 있으면 복원 후보가 없으므로 key 계산 없이 종료.
-            if (!hasSceneRecords && hasNormalButton && hasSpeedButton && hasComicButton) return;
-
-            let key = '';
-            let existingRecord = null;
-            if (hasSceneRecords || !hasNormalButton || !hasSpeedButton || !hasComicButton) {
-                if (hasSceneRecords) {
-                    const resolved = migrateLegacyMessageRecord(records, markdown, hasLegacyRecords);
-                    key = resolved.key;
-                    existingRecord = resolved.record;
-                    migratedRecords = migratedRecords || resolved.migrated;
-                } else {
-                    key = getMessageKey(markdown);
-                }
+            for (const button of footer?.querySelectorAll('.csp-message-generate-btn, .csp-message-speed-btn, .csp-message-comic-btn') || []) {
+                if (button.dataset.messageKey !== key) button.remove();
             }
+            const hasNormalButton = !!footer?.querySelector('.csp-message-generate-btn');
+            const hasSpeedButton = !!footer?.querySelector('.csp-message-speed-btn');
+            const hasComicButton = !!footer?.querySelector('.csp-message-comic-btn');
 
             // v4.24.13: 저장 이미지 복원은 즉시 DOM 삽입 대신 짧은 quiet-window 큐로 분산한다.
             if (existingRecord && !hasGeneratedImage) enqueueSceneRestore(markdown, key);
@@ -11026,6 +11098,7 @@ ${JSON.stringify(safePlan, null, 2)}
         resumeReplyUpdates();
         let needMenu = false;
         const messageScopes = new Set();
+        const paintedReplies = new Set();
         for (const mutation of mutations) {
             if (mutationOwnsOnlyCspNodes(mutation)) continue;
             const target = getMutationElement(mutation.target);
@@ -11033,11 +11106,17 @@ ${JSON.stringify(safePlan, null, 2)}
             const group = target?.closest?.('[data-message-group-id]');
             const markdown = target?.closest?.('.wrtn-markdown');
             if ((group || markdown) && deferReplyUpdates(group || markdown)) continue;
-            const inline = markdown?.querySelector('.csp-generated-scene-image');
-            if (inline && isEnabled()) enqueueSceneRestore(markdown, inline.getAttribute('data-message-key'));
+            const reply = markdown || (group && getDirectMarkdown(group));
+            if (reply?.querySelector('.csp-generated-scene-image')) paintedReplies.add(reply);
+            if (mutation.type === 'characterData' && !group && !markdown) continue;
             if (group) { messageScopes.add(group); continue; }
             if (!needMenu && mutationTouchesMenuArea(mutation)) needMenu = true;
             collectAssistantMutationScopes(mutation).forEach(scope => messageScopes.add(scope));
+        }
+        for (const reply of paintedReplies) {
+            const key = getMessageKey(reply);
+            removeOtherReplyImages(reply, key);
+            if (isEnabled() && getSceneRecords()[key]) enqueueSceneRestore(reply, key);
         }
         if (needMenu) {
             if (cspIsScrolling) cspPendingScrollMenu = true;
@@ -12620,7 +12699,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             document.addEventListener('mousedown',onOutside,true);
         },0);
     }
-    async function openV35StudioFromRecord(messageKey,index=0){if(await cspComicOpenRecord(messageKey,index))return;const rec=normalizeSceneRecordHistory(getSceneRecords()[messageKey],messageKey);if(!rec)return;/* 5.2.8: 고른 기록 칸의 프롬프트를 읽는다(현재 선택 칸이 아니라). */const sel=cspComicClone(rec);sel.currentIndex=index;syncCurrentImageFieldsFromHistory(sel);const resolved=await resolveGeneratedPromptSnapshot(sel,getRoomSettings()),src=await getRecordImageSrc(rec,index),markdown=document.querySelector(`.csp-message-generate-btn[data-message-key="${CSS.escape(messageKey)}"]`)?.closest('[data-message-group-id]')?.querySelector('.wrtn-markdown')||null,bubble=markdown?(getMessageGroupContainer(markdown)||markdown):null;cspV35Session=createV35StudioSession({targetBubble:bubble,markdown,plan:resolved.plan||rec.plan,restored:{...resolved,messageKey,imageSrc:src,naiSettings:{...(resolved.naiSettings||rec.naiSettings||{}),model:rec?.naiSettings?.model||getGlobalSettings().naiModel}}});cspV35Session.messageKey=messageKey;cspV35Session.currentHistoryIndex=index;renderV35Studio();refreshV35Quota();v35Toast('과거 이미지 설정을 스튜디오에 불러왔습니다.','success')}
+    async function openV35StudioFromRecord(messageKey,index=0){if(await cspComicOpenRecord(messageKey,index))return;const rec=normalizeSceneRecordHistory(getSceneRecords()[messageKey],messageKey);if(!rec)return;/* 5.2.8: 고른 기록 칸의 프롬프트를 읽는다(현재 선택 칸이 아니라). */const sel=cspComicClone(rec);sel.currentIndex=index;syncCurrentImageFieldsFromHistory(sel);const resolved=await resolveGeneratedPromptSnapshot(sel,getRoomSettings()),src=await getRecordImageSrc(rec,index),markdown=findRenderedReply(messageKey),bubble=markdown?(getMessageGroupContainer(markdown)||markdown):null;cspV35Session=createV35StudioSession({targetBubble:bubble,markdown,plan:resolved.plan||rec.plan,restored:{...resolved,messageKey,imageSrc:src,naiSettings:{...(resolved.naiSettings||rec.naiSettings||{}),model:rec?.naiSettings?.model||getGlobalSettings().naiModel}}});cspV35Session.messageKey=messageKey;cspV35Session.currentHistoryIndex=index;renderV35Studio();refreshV35Quota();v35Toast('과거 이미지 설정을 스튜디오에 불러왔습니다.','success')}
     function v35다운로드(src, title = 'scene-image') {
         if (!src) return;
         const objectUrl = src.startsWith('data:') ? URL.createObjectURL(dataUrlToBlob(src)) : '';
@@ -14606,11 +14685,10 @@ ${folderSupported?`<div class="setting-row"><div class="setting-label"><b>자동
         syncCurrentImageFieldsFromHistory(rec);
         const source=await getRecordPromptSource(rec);
         if(source.plan?.outputKind!=='comic')return false;
-        const btn=document.querySelector(`.csp-message-comic-btn[data-message-key="${CSS.escape(messageKey)}"]`);
-        const group=btn?getMessageGroupContainer(btn):null;
-        const markdown=group?getDirectMarkdown(group):btn?findPreviousMarkdown(btn.closest('.csp-inline-action-footer')):null;
+        const imageSrc = await getRecordImageSrc(rec);
+        const markdown = findRenderedReply(messageKey);
         const selectedItem=rec.history?.[clampHistoryIndex(rec)]||null;
-        openCspComicStudio({messageKey,source,markdown,bubble:group||markdown,imageSrc:await getRecordImageSrc(rec)});
+        openCspComicStudio({messageKey,source,markdown,bubble:getMessageGroupContainer(markdown)||markdown,imageSrc});
         if(selectedItem?.mixerProjectId&&cspComicSession?.messageKey===messageKey)await cspMixerOpen(cspComicSession,selectedItem.mixerProjectId);
         return true;
     }
@@ -15762,7 +15840,7 @@ ${st.text&&!s.busy?`<div class="v35m-reason ${st.tone}">${esc(st.text)}</div>`:'
 
         // body 전체를 매번 injectAll 트리거로 쓰지 않고,
         // 실제 수집한 대상(오른쪽 메뉴 / data-message-group-id AI 답변 / 하단 액션바) 변화만 분류해서 반응한다.
-        cspScopedObserver.observe(document.body, { childList: true, subtree: true, attributeFilter: ['contenteditable', 'readonly', 'hidden', 'aria-hidden', 'open'] });
+        cspScopedObserver.observe(document.body, { childList: true, characterData: true, subtree: true, attributeFilter: [...CSP_REPLY_ID_ATTRIBUTES, 'data-message-group-id', 'contenteditable', 'readonly', 'hidden', 'aria-hidden', 'open'] });
         document.addEventListener('focusout', () => {
             if (cspDeferredEditScopes.size) requestAnimationFrame(resumeReplyUpdates);
         }, true);
