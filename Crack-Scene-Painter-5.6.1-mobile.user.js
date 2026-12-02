@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.18
+// @version      5.7.19
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.18: 장면 분석에서 중복 본문과 응답 형식의 불필요한 출력을 줄입니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.19: 여러 장 생성 시 준비된 삽화부터 생성하며 추가 장면을 동시에 분석합니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.18';
+    const CSP_VERSION = '5.7.19';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -11724,7 +11724,17 @@ ${v35GaugeHtml({thin:true,percent:b.charCount/b.maxCharacters*100,tone:'ok'})}</
     }
     function v35ContextRows(plan={}){const vc=plan.visualContext||{},rows=[];const add=(ic,val,src)=>{const v=typeof val==='string'?val.trim():'';if(v)rows.push({ic,v,src:String(src||'CONTEXT').toUpperCase()})};add('📍',vc.location?.value||vc.location||plan.globalContext?.locationPrompt,vc.location?.basis||'RECENT');add('🌍',vc.region?.value||vc.region,vc.region?.basis||'WORLD');add('🌙',vc.time?.value||vc.timeOfDay?.value||vc.timeOfDay||plan.globalContext?.timePrompt,vc.time?.basis||vc.timeOfDay?.basis||'STATE');add('🌧',vc.weather?.value||vc.weather,vc.weather?.basis||'RECENT');(Array.isArray(vc.lighting)?vc.lighting:[]).slice(0,3).forEach(x=>add('💡',typeof x==='string'?x:(x?.value||x?.text),typeof x==='string'?'STATE':(x?.basis||'STATE')));(Array.isArray(vc.environment)?vc.environment:[]).slice(0,3).forEach(x=>add('🏛',typeof x==='string'?x:(x?.value||x?.text),typeof x==='string'?'시각 설정':(x?.basis||'시각 설정')));if(!rows.length){add('📍',plan.globalContext?.locationPrompt,'CONTEXT');add('🌙',plan.globalContext?.timePrompt,'CONTEXT');add('🏛',plan.globalContext?.atmospherePrompt,'CONTEXT')}return rows}
     // 첫 이미지는 renderV35Studio 끝의 hydrateV35CurrentImageFromHistory가 한 번만 읽어 온다.
-    function openV35Studio(args){cspV35Session=createV35StudioSession(args||{});if(cspV35Session.messageKey){const rec=normalizeSceneRecordHistory(getSceneRecords()[cspV35Session.messageKey],cspV35Session.messageKey);if(rec?.history?.length)cspV35Session.currentHistoryIndex=clampHistoryIndex(rec)}renderV35Studio();refreshV35Quota()}
+    function openV35Studio(args) {
+        const session = createV35StudioSession(args || {});
+        cspV35Session = session;
+        if (args?.plan && !args.restored) session.batchPlanModel = session.generation.model;
+        if (session.messageKey) {
+            const record = normalizeSceneRecordHistory(getSceneRecords()[session.messageKey], session.messageKey);
+            if (record?.history?.length) session.currentHistoryIndex = clampHistoryIndex(record);
+        }
+        renderV35Studio();
+        refreshV35Quota();
+    }
     function formatV35CompactNumber(value) {
         const n = Math.max(0, Number(value) || 0);
         if (n >= 1000000) return `${Math.round(n / 100000) / 10}M`;
@@ -12347,6 +12357,33 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
     function v35Decode(src){return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(src);img.onerror=()=>reject(new Error('생성 이미지를 디코딩하지 못했어요.'));img.src=src;if(img.decode)img.decode().then(()=>resolve(src)).catch(()=>{})})}
     const CSP_BATCH_IMAGE_LIMIT = 3;
 
+    async function planAdditionalV35Scenes(s, room, candidates, count, firstPlan, signal, assertTarget) {
+        if (!count) return [];
+        const global = getGlobalSettings();
+        const request = getGeminiGenerateContentRequestConfig(global);
+        const bundle = await buildCspVisualContextBundle(s.targetBubble, s.markdown, room);
+        assertTarget();
+        const instruction = `이번 호출은 한 답변의 삽화 여러 장을 계획한다. JSON 객체 {"scenes":[ScenePlan,...]}를 반환한다. scenes는 0개에서 ${count}개까지 쓴다. 각 항목은 아래 ScenePlan 필드를 갖춘다. 이미 선택된 장면이 있으면 그 순간은 제외한다. 서로 다른 사건, 장소 또는 시각적 전환만 고른다. 한 장면을 여러 각도로 반복하거나 장수를 채우려고 새 사실을 만들지 않는다. insertAfterParagraph에는 다음 미사용 문단 번호 중 하나를 중복 없이 쓴다. ${[...candidates].join(', ')}.`;
+        const userPrompt = buildGeminiUserPrompt({ markdown: s.markdown, room, visualBundle: bundle, batchInstruction: instruction })
+            + (firstPlan ? '\n[이미 선택된 장면]\n' + JSON.stringify({ index: firstPlan.insertAfterParagraph, moment: firstPlan.visualAnchor || firstPlan.sceneTitle }) : '');
+        const result = await requestGeminiGenerateContent(request, {
+            systemInstruction: { parts: [{ text: getEffectiveGeminiSystemInstruction(global) + '\n\n' + instruction }] },
+            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            generationConfig: buildGeminiJsonGenerationConfig(request, { temperature: 0.2, topP: 0.8 })
+        }, { signal });
+        assertTarget();
+        const raw = extractJsonLoose(extractTextFromGeminiResponseData(result));
+        if (!Array.isArray(raw?.scenes)) throw new Error('여러 장면 분석 결과를 읽지 못했어요.');
+        const plans = [];
+        for (const item of raw.scenes) {
+            const index = item?.insertAfterParagraph;
+            if (!Number.isInteger(index) || !candidates.delete(index)) continue;
+            plans.push(normalizeGeminiScenePlan(item, room, s.markdown, index, null, bundle));
+            if (plans.length === count) break;
+        }
+        return plans.sort((a, b) => a.insertAfterParagraph - b.insertAfterParagraph);
+    }
+
     async function runV35BatchGeneration() {
         const s = cspV35Session;
         if (!s?.markdown || !['idle', 'ready'].includes(s.status) || !isCurrentCspWorkTarget(s.workTarget)) return;
@@ -12359,7 +12396,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             return;
         }
         const limit = Math.min(remaining, paragraphs.length);
-        if (!confirm(`이 답변에서 다른 장면을 골라 최대 ${limit}장 생성할까요? NovelAI 생성 비용은 한 장씩 적용돼요.`)) return;
+        if (!confirm(`이 답변에서 아직 삽화가 없는 문단에 최대 ${limit}장 생성할까요? NovelAI 생성 비용은 한 장씩 적용돼요.`)) return;
 
         const controller = new AbortController();
         const signal = controller.signal;
@@ -12378,7 +12415,6 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
         renderCurrent();
         let completed = 0;
         try {
-            const global = getGlobalSettings();
             const room = getRoomSettings();
             const settings = { ...s.generation, model: v35Model(), seed: '' };
             const occupied = record ? await getInlineScenePlacements(record, sceneBlockKeys(getInsertableContentBlocks(s.markdown))) : [];
@@ -12390,39 +12426,21 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 v35Toast('다른 삽화를 넣을 문단이 없어요.', 'info');
                 return;
             }
-            const request = getGeminiGenerateContentRequestConfig(global);
-            const bundle = await buildCspVisualContextBundle(s.targetBubble, s.markdown, room);
             assertTarget();
-            const instruction = `이번 호출은 한 답변의 삽화 여러 장을 계획한다. JSON 객체 {"scenes":[ScenePlan,...]}를 반환한다. scenes는 0개에서 ${count}개까지 쓴다. 각 항목은 아래 ScenePlan 필드를 갖춘다. 서로 다른 사건, 장소 또는 시각적 전환만 고른다. 한 장면을 여러 각도로 반복하거나 장수를 채우려고 새 사실을 만들지 않는다. insertAfterParagraph에는 다음 미사용 문단 번호 중 하나를 중복 없이 쓴다. ${[...candidates].join(', ')}.`;
-            const userPrompt = buildGeminiUserPrompt({ markdown: s.markdown, room, visualBundle: bundle, batchInstruction: instruction });
-            const result = await requestGeminiGenerateContent(request, {
-                systemInstruction: { parts: [{ text: getEffectiveGeminiSystemInstruction(global) + '\n\n' + instruction }] },
-                contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-                generationConfig: buildGeminiJsonGenerationConfig(request, { temperature: 0.2, topP: 0.8 })
-            }, { signal });
-            assertTarget();
-            const raw = extractJsonLoose(extractTextFromGeminiResponseData(result));
-            if (!Array.isArray(raw?.scenes)) throw new Error('여러 장면 분석 결과를 읽지 못했어요.');
-            const plans = [];
-            for (const item of raw.scenes) {
-                const index = item?.insertAfterParagraph;
-                if (!Number.isInteger(index) || !candidates.delete(index)) continue;
-                plans.push(normalizeGeminiScenePlan(item, room, s.markdown, index, null, bundle));
-                if (plans.length === count) break;
-            }
-            plans.sort((a, b) => a.insertAfterParagraph - b.insertAfterParagraph);
-            if (!plans.length) v35Toast('이 답변에서 새로 그릴 장면을 찾지 못했어요.', 'info');
+            const firstPlan = s.batchPlanModel === settings.model && s.plan?.scenePrompt && candidates.has(s.plan.insertAfterParagraph)
+                ? s.plan : null;
+            if (firstPlan) candidates.delete(firstPlan.insertAfterParagraph);
+            const extraCount = count - (firstPlan ? 1 : 0);
 
-            for (const plan of plans) {
+            async function drawScene(plan, prompt, label) {
                 assertTarget();
                 const current = getSceneRecords(roomId)[messageKey];
-                if (getSceneHistoryCount(current) >= CSP_BATCH_IMAGE_LIMIT) break;
-                if (current && (await getInlineScenePlacements(current, sceneBlockKeys(getInsertableContentBlocks(s.markdown)))).some(index => Number(index) === plan.insertAfterParagraph)) continue;
+                if (getSceneHistoryCount(current) >= CSP_BATCH_IMAGE_LIMIT) return;
+                if (current && (await getInlineScenePlacements(current, sceneBlockKeys(getInsertableContentBlocks(s.markdown)))).some(index => Number(index) === plan.insertAfterParagraph)) return;
                 assertTarget();
                 s.status = 'generating';
-                s.statusMessage = `삽화 생성 중 · ${completed + 1} / ${plans.length}`;
+                s.statusMessage = label;
                 renderCurrent();
-                const prompt = buildFinalPromptFromPlan(plan, room);
                 const imageUrl = await generateImageWithNai({ ...prompt, settings, signal });
                 assertTarget();
                 await insertFinalSceneImage({ ...prompt, markdown: s.markdown, workTarget: s.workTarget, imageUrl, plan, mode: 'nai', naiSettings: settings });
@@ -12431,14 +12449,38 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
                 s.messageKey = messageKey;
                 s.currentHistoryIndex = saved ? clampHistoryIndex(saved) : null;
                 s.currentImageSrc = imageUrl;
+                s.batchPlanModel = null;
                 s.plan = plan;
                 s.promptState = prompt;
                 s.promptDirty = s.negativeDirty = s.characterDirty = false;
+            }
+
+            // Observe rejection immediately, even when the first image is still being generated.
+            const planning = planAdditionalV35Scenes(s, room, candidates, extraCount, firstPlan, signal, assertTarget)
+                .then(plans => ({ plans }), error => ({ error }));
+            if (firstPlan) {
+                const prompt = { ...s.promptState, ...v35PromptRequest() };
+                await drawScene(firstPlan, prompt, '선택된 첫 삽화 생성 중…');
+                assertTarget();
+                if (extraCount) {
+                    s.status = 'analyzing';
+                    s.statusMessage = '추가 삽화 장면을 고르는 중…';
+                    renderCurrent();
+                }
+            }
+            const result = await planning;
+            assertTarget();
+            if (result.error) throw result.error;
+            const total = completed + result.plans.length;
+            if (!total) v35Toast('이 답변에서 새로 그릴 장면을 찾지 못했어요.', 'info');
+            for (const plan of result.plans) {
+                await drawScene(plan, buildFinalPromptFromPlan(plan, room), `삽화 생성 중 · ${completed + 1} / ${total}`);
             }
             if (completed && cspV35Session === s) v35Toast(`삽화 ${completed}장을 답변의 각 장면에 넣었습니다.`, 'success');
         } catch (err) {
             if (cspV35Session === s && !signal.aborted) s.error = `여러 장 생성 중단 · ${completed}장 저장됨 · ${err?.message || err}`;
         } finally {
+            controller.abort();
             s.batchController = null;
             s.status = s.currentImageSrc ? 'ready' : 'idle';
             s.statusMessage = '';
@@ -12596,6 +12638,7 @@ ${selected && !ui.mode ? `<div class="pp-preview">${escapeHtml(selected.prompt |
             );
             next.insertAfterParagraph=idx;
             s.plan={...next};
+            s.batchPlanModel=normalizeNaiModel(getGlobalSettings().naiModel);
             s.promptState=buildFinalPromptFromPlan(s.plan,getRoomSettings());
             s.promptDirty=s.negativeDirty=s.characterDirty=false;
             s.status='idle';
