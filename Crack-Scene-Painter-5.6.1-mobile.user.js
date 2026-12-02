@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         🎨 Crack Scene Painter (크랙 장면 삽화)
 // @namespace    crack-scene-painter
-// @version      5.7.17
+// @version      5.7.18
 // @downloadURL  none
-// @description  크랙 AI 삽화 + 만화 콘티. 5.7.17: 원래 응답과 리롤 응답에 삽화를 각각 고정합니다.
+// @description  크랙 AI 삽화 + 만화 콘티. 5.7.18: 장면 분석에서 중복 본문과 응답 형식의 불필요한 출력을 줄입니다.
 // @match        https://crack.wrtn.ai/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -24,7 +24,7 @@
 (function () {
     'use strict';
 
-    const CSP_VERSION = '5.7.17';
+    const CSP_VERSION = '5.7.18';
     const CSP_PREFIX = 'csp_scene_painter';
     const GLOBAL_SETTINGS_KEY = `${CSP_PREFIX}_global_settings`;
     const SECRET_SETTINGS_KEY = `${CSP_PREFIX}_secret_settings_v1`;
@@ -613,12 +613,10 @@
         return { token, expireTimeMillis: Date.now() + Math.max(ttlMs / 2, ttlMs - 300000) };
     }
 
-    async function ensureFirebaseAppCheck(app, firebaseConfig, debugToken, sdkVersion) {
+    function ensureFirebaseAppCheck(app, firebaseConfig, debugToken, appCheckModule) {
         if (firebaseAppChecks.has(app.name)) return firebaseAppChecks.get(app.name);
         const missing = ['apiKey', 'projectId', 'appId'].filter(key => !String(firebaseConfig?.[key] || '').trim());
         if (missing.length) throw new Error(`App Check를 쓰려면 Firebase 연결 설정에 ${missing.join('·')} 값이 있어야 해요.`);
-        const appCheckModule = await loadFirebaseAppCheckModule(sdkVersion);
-        if (firebaseAppChecks.has(app.name)) return firebaseAppChecks.get(app.name);
         const appCheck = appCheckModule.initializeAppCheck(app, {
             provider: new appCheckModule.CustomProvider({ getToken: () => exchangeFirebaseAppCheckDebugToken(firebaseConfig, debugToken) }),
             isTokenAutoRefreshEnabled: false
@@ -637,17 +635,20 @@
         const location = String(geminiRequest.firebaseLocation || 'global').trim() || 'global';
         const sdkVersion = String(geminiRequest.firebaseSdkVersion || '12.5.0').trim() || '12.5.0';
 
-        const firebase = await loadFirebaseAiModules(sdkVersion);
         const debugToken = String(geminiRequest.firebaseAppCheckDebugToken || '').trim();
         // App Check는 앱마다 한 번만 붙일 수 있으므로 토큰이 바뀌면 다른 이름의 앱으로 새로 연다.
         const appName = `csp-firebase-${hashTiny(getFirebaseConfigSummary(firebaseConfig))}${debugToken ? `-ac${hashTiny(debugToken)}` : ''}`;
+        const [firebase, appCheckModule] = await Promise.all([
+            loadFirebaseAiModules(sdkVersion),
+            debugToken && !firebaseAppChecks.has(appName) ? loadFirebaseAppCheckModule(sdkVersion) : null
+        ]);
         const app = firebase.getApps().some(existing => existing.name === appName)
             ? firebase.getApp(appName)
             : firebase.initializeApp(firebaseConfig, appName);
 
         if (debugToken) {
             // getAI보다 먼저 붙여야 AI 요청에 App Check 토큰이 실린다. 교환 실패는 원인 그대로 먼저 알린다.
-            const appCheck = await ensureFirebaseAppCheck(app, firebaseConfig, debugToken, sdkVersion);
+            const appCheck = ensureFirebaseAppCheck(app, firebaseConfig, debugToken, appCheckModule);
             try {
                 await appCheck.getToken(appCheck.appCheck, false);
             } catch (err) {
@@ -1751,7 +1752,8 @@ Reference: ${hasUsableReference(c) ? getActiveReferenceEntries(c).map((ref, idx)
         return [
             main,
             rendererGuide,
-            modelPromptGuide
+            modelPromptGuide,
+            'ScenePlan 전송 형식: 예시 스키마의 의미를 유지하면서 JSON은 들여쓰기 없이 쓴다. contextAudit의 targetMode와 targetMessageId는 입력값으로 자동 복원되므로 usedRefs만 반환한다. present:true, 변경 없는 outfit, 빈 문자열과 null인 하위 필드는 생략할 수 있다. 실제 의상 변경, 캐릭터별 행동·배치, 시각 근거와 유효한 caption은 유지한다.'
         ].filter(Boolean).join('\n\n').trim();
     }
 
@@ -7164,7 +7166,7 @@ ${formatCspMessagesForContext(bundle?.recentMessages || [])}`);
 
         if (bundle?.currentState) {
             blocks.push(`[현재 상태 — 최신 장면에서 이어지는 물리 상태만]
-${JSON.stringify(bundle.currentState, null, 2)}`);
+${JSON.stringify(bundle.currentState)}`);
         }
         if (bundle?.visualLore?.length) {
             blocks.push(`[적용된 시각 설정 — 현재 장면과 키워드가 맞은 항목만]
@@ -7172,7 +7174,7 @@ ${bundle.visualLore.map(item => `- ref=vl:${item.id} | ${item.name || '이름 �
         }
         if (bundle?.worldProfile) {
             blocks.push(`[세계관 기본 설정 — 낮은 우선순위의 고정 시각 규칙]
-${JSON.stringify(bundle.worldProfile, null, 2)}`);
+${JSON.stringify(bundle.worldProfile)}`);
         }
 
         blocks.push(`[참고 정보 안전 규칙]
@@ -7830,7 +7832,7 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
         return `반드시 ScenePlan v3 JSON 객체 하나만 출력한다.
 - 루트 키 순서: schemaVersion, contextAudit, visualContext, director, anchor, pc, characters, composition, render, insertAfterParagraph, sceneTitle, reason.
 - schemaVersion은 3.
-- contextAudit는 targetMode, targetMessageId, usedRefs만 포함한다. 제공되지 않은 ref를 만들지 않는다.
+- contextAudit에는 usedRefs를 기록한다. 제공되지 않은 ref를 만들지 않는다.
 - visualContext는 world/location/region/time/weather/lighting/environment/characterStates를 포함한다.
 - visualContext의 각 사실에는 value와 basis를 쓰고 basis는 target|recent|state|visualLore|world|inferred 중 하나만 쓴다.
 - director는 tone, visualFocus, spatialIntent, lightingIntent를 포함하며 각 값은 짧은 1문장 이하의 삽화 감독 요약이다.
@@ -7838,8 +7840,8 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
 - characters에는 선택한 순간 같은 장소에 있고 프레임에 보이는 저장 캐릭터를 각각 한 항목으로 넣는다. 최대 ${capability.maxCharacters}명.
 - 다인 대화에서는 마지막 화자나 중심 인물을 기준으로 인원수를 제한하지 않는다. 같은 순간 함께 있는 화자와 상대를 확인하고, 함께 보이는 구도를 우선한다. 누가 발화하는 순간이든, 같은 공간에서 계속 대화에 참여하는 인물은 함께 프레임에 배치할 수 있다.
 - 이름이 언급만 되거나 다른 장소·시간에 있는 인물, 전화·메시지로만 등장하는 인물, 화면 밖 PC는 제외한다.
-- 각 characters 항목은 characterId, name, present, tags, caption, center, outfit을 포함한다. characterId와 name은 같은 저장 슬롯에서 복사한다.
-- outfit은 mode(keep|replace|modify), add, remove를 포함한다.
+- 각 characters 항목의 characterId와 name은 같은 저장 슬롯에서 복사한다. 인물별 tags, caption, center를 작성한다.
+- 의상이 바뀔 때 outfit에 mode(replace|modify)와 해당 add/remove를 쓴다.
 - pc는 mode(none|pov|visible), fragmentTags, tags, caption, center를 포함한다.
 - composition은 tags와 caption, render는 tags와 caption만 포함한다. globalContext는 새 출력에서 만들지 않는다.
 - legacy visibleCharacters/characterPromptAddon/temporaryOutfitPrompt 필드는 출력하지 않는다.
@@ -7860,8 +7862,42 @@ ${JSON.stringify(bundle.worldProfile, null, 2)}`);
 ${JSON.stringify(speakers)}`;
     }
 
+    // Keep the same insertion indexes as the renderer. Headings and loose inline text
+    // are context too, but have no selectable index of their own.
+    function buildIndexedReplySource(markdown, room) {
+        const clone = stripNonSceneNodes(markdown.cloneNode(true));
+        const blocks = getInsertableContentBlocks(clone);
+        const indexes = new Map(blocks.map((block, index) => [block, index]));
+        const rows = [];
+        let unindexed = '';
+        const normalize = value => value.replace(/\s+/g, ' ').trim();
+        function flushUnindexed() {
+            const text = normalize(unindexed);
+            if (text) rows.push({ text });
+            unindexed = '';
+        }
+        if (blocks.length) {
+            for (const node of clone.childNodes) {
+                if (!indexes.has(node)) {
+                    if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.ELEMENT_NODE) unindexed += node.textContent;
+                    continue;
+                }
+                flushUnindexed();
+                const text = normalize(node.textContent);
+                if (text) rows.push({ index: indexes.get(node), text });
+            }
+            flushUnindexed();
+        } else {
+            const text = normalize(clone.textContent);
+            if (text) rows.push({ index: 0, text });
+        }
+        const hints = formatSceneSpeakerHints(rows.filter(row => row.index !== undefined), room);
+        return `[현재 턴 전체 · 원문 순서. index가 있는 문단만 삽화 위치로 선택할 수 있다.]
+${rows.map(row => JSON.stringify(row)).join('\n')}
+${hints}`;
+    }
+
     function buildGeminiUserPrompt({ markdown, room, visualBundle = null, batchInstruction = '' }) {
-        const paragraphs = getParagraphs(markdown);
         const characterLines = buildCharacterSlotSummaryText(room);
         const pcLines = buildPcSlotSummaryText(room);
         const pcGuide = buildPcGeminiModeGuide(room);
@@ -7883,13 +7919,7 @@ ${pcGuide}
 ${visualContextText}
 
 
-[현재 턴 — 지금 삽화를 만드는 AI 답변 전체]
-${cleanMarkdownText(markdown)}
-
-${formatSceneSpeakerHints(paragraphs, room)}
-
-[대상 AI 답변 문단 목록 — 선택할 대상 문단, Hard Facts의 최상위 직접 근거]
-${JSON.stringify(paragraphs, null, 2)}
+${buildIndexedReplySource(markdown, room)}
 
 [이번 호출 순서]
 1. Visual Context Engine 자료의 우선순위를 지켜 world/location/time/weather/environment/current outfit을 짧게 resolve하고 visualContext에 기록한다.
@@ -8311,8 +8341,6 @@ ${batchInstruction
     }
 
     function buildRefineGeminiUserPrompt({ markdown, room, focusIndex, initialGlobalContext, selectedCharacterName, currentPlan, currentScenePrompt, additionalRequest, visualBundle = null }) {
-        const paragraphs = getParagraphs(markdown);
-        const focusWindow = getSceneParagraphWindow(markdown, focusIndex, 1);
         const stableGlobalContext = normalizeGlobalSceneContext({ globalContext: initialGlobalContext || {} });
         const safePlan = currentPlan || {};
 
@@ -8339,18 +8367,12 @@ ${visualContextText}
 
 
 [기존 장소/상황 컨텍스트]
-${JSON.stringify(stableGlobalContext, null, 2)}
+${JSON.stringify(stableGlobalContext)}
 
-[현재 턴 — 지금 삽화를 만드는 AI 답변 전체]
-${cleanMarkdownText(markdown)}
+${buildIndexedReplySource(markdown, room)}
 
-${formatSceneSpeakerHints(paragraphs, room)}
-
-[현재 선택 문단 index]
-${Number(focusIndex)}
-
-[선택 문단과 앞뒤 1문단]
-${JSON.stringify(focusWindow, null, 2)}
+[현재 선택 문단]
+index ${Number(focusIndex)}에 고정한다. 위 원문의 앞뒤 한 문단을 함께 참고한다.
 
 [현재 장면 초안]
 ${JSON.stringify({
@@ -8370,7 +8392,7 @@ ${JSON.stringify({
     insertAfterParagraph: Number(focusIndex),
     sceneTitle: safePlan.sceneTitle || '',
     reason: safePlan.reason || ''
-}, null, 2)}
+})}
 
 [사용자가 현재 편집한 공통 장면 프롬프트]
 ${String(currentScenePrompt || safePlan.scenePrompt || '').trim() || '(없음)'}
