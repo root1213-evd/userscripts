@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         크랙 페소 목록 접기
 // @namespace    crack-persona-list
-// @version      1.0.0
-// @description  대화 프로필을 이름으로 접어 보고, 원하는 프로필만 펼칩니다.
+// @version      1.1.0
+// @description  같은 이름의 대화 프로필을 한 줄로 묶고 누르면 상세 카드를 함께 펼칩니다.
 // @match        https://crack.wrtn.ai/*
+// @updateURL    https://raw.githubusercontent.com/root1213-evd/userscripts/main/Crack-Persona-List.user.js
+// @downloadURL  https://raw.githubusercontent.com/root1213-evd/userscripts/main/Crack-Persona-List.user.js
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -21,7 +23,13 @@
     [data-cpl-list] {
       display: flex !important; flex-direction: column !important;
     }
-    [data-cpl-list] > * { order: var(--cpl-position, 0) !important; }
+    [data-cpl-list] > [data-cpl-ui="groups"] { display: contents !important; }
+    [data-cpl-list] > [data-cpl-position], button[data-cpl-ui="row"] {
+      order: var(--cpl-position) !important;
+    }
+    [data-cpl-list] > [data-cpl-front]:has([role="menu"], [role="menuitem"], [popover], [data-radix-popper-content-wrapper]) {
+      z-index: 1;
+    }
     [data-cpl-list] > [data-cpl-card="closed"] { display: none !important; }
     button[data-cpl-ui="row"] {
       box-sizing: border-box; flex: none; width: 100%; min-height: 44px;
@@ -46,7 +54,9 @@
   const states = new Map();
   const ignored = 'script,style,template,textarea,input,[contenteditable="true"],[' + own + ']';
   const menu = 'button,[role="button"],[aria-haspopup],svg';
-  const utility = /^(?:대화 프로필|프로필 (?:추가|생성|만들기)|새 프로필(?: 만들기)?|추가|닫기|취소|확인|선택|편집|삭제|수정|더보기|[+⋯…]+)$/;
+  const layers = '[role="menu"],[role="menuitem"],[role="listbox"],[popover],[data-radix-popper-content-wrapper],dialog,[role="dialog"],[aria-modal="true"]';
+  const editor = 'form,input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),textarea,[contenteditable="true"]';
+  const utility = /^(?:대화 프로필|프로필 (?:추가|생성|만들기)|새 프로필(?: 만들기)?|추가|닫기|취소|확인|선택|편집(?:하기)?|삭제(?:하기)?|수정(?:하기)?|더보기|[+⋯…]+)$/;
 
   function collectHeadings(node) {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -63,25 +73,24 @@
   }
 
   // Use the text runs of the original cards so class-name changes do not break the picker.
-  function profileName(card) {
-    if (card.matches('[' + own + '],script,style,form,input,textarea,hr') ||
-        card.querySelector('input,textarea,form,[contenteditable="true"]')) return '';
+  function profileInfo(card) {
+    if (card.matches('[' + own + '],script,style,hr,' + layers + ',' + editor) ||
+        card.querySelector(editor)) return null;
     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-    let first = '';
-    let more = false;
+    let first = null;
     while (walker.nextNode()) {
       const node = walker.currentNode;
-      if (node.parentElement.closest('svg,script,style,[hidden],[aria-hidden="true"],[' + own + ']')) continue;
-      const parts = node.data.trim().split(/\n/).map(norm).filter(Boolean);
-      for (const part of parts) {
+      const skip = node.parentElement.closest('svg,script,style,[hidden],[aria-hidden="true"],[' + own + '],' + layers);
+      // A native menu can set aria-hidden on the whole picker while it is open.
+      if (skip && skip !== card && card.contains(skip)) continue;
+      for (const part of node.data.trim().split(/\n/).map(norm).filter(Boolean)) {
         if (/^(?:[⋯….]+|더보기|메뉴 열기)$/.test(part)) continue;
-        if (first) { more = true; break; }
-        first = part;
+        if (first) return { ...first, hasDetails: true };
+        if (utility.test(part) || part.length > 120) return null;
+        first = { name: part.normalize('NFC'), node };
       }
-      if (more) break;
     }
-    if (!first || utility.test(first) || first.length > 120) return '';
-    return more ? first : '';
+    return first && card.querySelector(menu) ? first : null;
   }
 
   function locate(heading) {
@@ -93,13 +102,14 @@
           scope.matches('#root,#__next,main[role="main"]')) break;
       let best = null;
       function consider(list, children) {
-        const cards = children.map(el => [el, profileName(el)]).filter(([, name]) => name);
+        const cards = children.map(el => [el, profileInfo(el)]).filter(([, name]) => name);
         if (!cards.length) return;
         const menuCount = cards.filter(([el]) => el.querySelector(menu)).length;
         if (cards.length === 1 && !menuCount && !cards[0][0].matches('button,[role="button"],li')) return;
-        const score = (menuCount ? 10 : 0) + Math.min(cards.length, 8) +
+        const complete = cards.filter(([el, info]) => info.hasDetails && el.querySelector(menu)).length;
+        const score = (complete ? 20 : 0) + (menuCount ? 10 : 0) + Math.min(cards.length, 8) +
           Math.min(menuCount, 8) + cards.length / children.length;
-        if (!best || score > best.score) best = { list, cards, score };
+        if (!best || score > best.score) best = { list, cards, score, branch: list === scope ? branch : null };
       }
       const siblings = [...scope.children].filter(el => el !== branch && !el.hasAttribute(own));
       for (const sibling of siblings) {
@@ -107,7 +117,8 @@
         // In a one-profile list, an outer scroll wrapper can have the same score.
         // Visit nested lists first, but skip anything inside a card we already manage.
         for (const list of lists.reverse()) {
-          if (list.closest('[' + own + '],[' + cardAttr + ']')) continue;
+          const layer = list.closest(layers);
+          if ((layer && !layer.contains(heading)) || list.closest('[' + own + '],[' + cardAttr + ']')) continue;
           consider(list, [...list.children].filter(el => !el.hasAttribute(own)));
         }
       }
@@ -120,86 +131,147 @@
     return null;
   }
 
-  function expand(state, selected) {
-    state.open = selected;
-    for (const [card, button] of state.rows) {
-      const expanded = card === selected;
-      card.setAttribute(cardAttr, expanded ? 'open' : 'closed');
-      button.setAttribute('aria-expanded', String(expanded));
-    }
+  function setAttr(el, key, value) {
+    if (el.getAttribute(key) !== value) el.setAttribute(key, value);
+  }
+
+  function position(el, number) {
+    const next = String(number);
+    if (el.style.getPropertyValue(orderVar) !== next) el.style.setProperty(orderVar, next);
+  }
+
+  function release(el) {
+    el.removeAttribute(cardAttr);
+    el.removeAttribute('data-cpl-position');
+    el.removeAttribute('data-cpl-front');
+    el.style.removeProperty(orderVar);
+  }
+
+  function expand(state, name) {
+    state.open = name;
+    for (const [card, info] of state.cards)
+      setAttr(card, cardAttr, info.name === name ? 'open' : 'closed');
+    for (const [key, row] of state.rows)
+      setAttr(row, 'aria-expanded', String(key === name));
+  }
+
+  function makeState(found) {
+    const {list, branch} = found;
+    const host = document.createElement('div');
+    host.setAttribute(own, 'groups');
+    const state = { list, branch, host, cards: new Map(), rows: new Map(), open: null,
+      positioned: new Set(), front: null };
+    // Preserve native targeting. A raised card keeps an inline menu above later cards.
+    state.onPress = event => {
+      const card = event.target.closest?.('[' + cardAttr + ']');
+      if (card === state.front) return;
+      state.front?.removeAttribute('data-cpl-front');
+      state.front = state.cards.has(card) ? card : null;
+      state.front?.setAttribute('data-cpl-front', '');
+    };
+    list.addEventListener('pointerdown', state.onPress, { capture: true, passive: true });
+    list.append(host);
+    list.setAttribute(listAttr, '');
+    return state;
   }
 
   function clear(state) {
-    for (const [card, button] of state.rows) {
-      button.remove();
-      card.removeAttribute(cardAttr);
-    }
-    for (const el of state.positioned) el.style.removeProperty(orderVar);
+    state.list.removeEventListener('pointerdown', state.onPress, true);
+    state.host.remove();
+    for (const el of state.positioned) release(el);
     state.list.removeAttribute(listAttr);
+  }
+
+  function makeRow(state, name) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.setAttribute(own, 'row');
+    const label = document.createElement('span');
+    label.textContent = name;
+    row.append(label);
+    row.addEventListener('click', event => {
+      event.stopPropagation();
+      expand(state, state.open === name ? null : name);
+      if (row.getBoundingClientRect().top < state.list.parentElement.getBoundingClientRect().top)
+        row.scrollIntoView({ block: 'nearest' });
+    });
+    state.host.append(row);
+    return row;
   }
 
   function render(heading) {
     let state = states.get(heading);
-    const found = locate(heading);
-    if (state && state.list !== found?.list) {
+    if (state && !state.list.isConnected) {
       clear(state);
       states.delete(heading);
       state = null;
     }
-    if (!found) return;
-    const { list, cards } = found;
+    let cards;
     if (!state) {
-      state = { list, rows: new Map(), open: null, positioned: new Set() };
+      const found = locate(heading);
+      if (!found) return;
+      state = makeState(found);
       states.set(heading, state);
+      cards = new Map(found.cards);
+    } else {
+      // Once bound, only the original list can supply cards. Never look for a
+      // replacement list inside a newly opened action sheet or profile editor.
+      cards = new Map();
+      for (const el of state.list.children) {
+        if (el === state.branch || el === state.host || el.matches(layers)) continue;
+        const previous = state.cards.get(el);
+        const info = profileInfo(el) || (previous && el.querySelector(editor) ? previous : null);
+        if (info) cards.set(el, info);
+      }
     }
-    list.setAttribute(listAttr, '');
-    const names = new Map(cards);
-    for (const [card, row] of state.rows) {
-      if (names.has(card)) continue;
-      row.remove();
-      card.removeAttribute(cardAttr);
-      state.rows.delete(card);
-      if (state.open === card) state.open = null;
+
+    const groups = new Map();
+    for (const [el, info] of [...cards].reverse()) {
+      if (!groups.has(info.name)) groups.set(info.name, []);
+      groups.get(info.name).push(el);
     }
-    const children = [...list.children].filter(el => !el.hasAttribute(own));
-    const slots = children.map((el, i) => names.has(el) ? i : -1).filter(i => i >= 0);
-    for (const el of state.positioned) {
-      if (el.parentElement !== list) el.style.removeProperty(orderVar);
+    if (!groups.has(state.open)) {
+      const renamed = [...state.cards].find(([el, info]) => info.name === state.open && cards.has(el));
+      state.open = renamed ? cards.get(renamed[0]).name : null;
     }
-    state.positioned = new Set(children);
+    state.cards = cards;
+    for (const [name, row] of state.rows) {
+      if (!groups.has(name)) { row.remove(); state.rows.delete(name); }
+    }
+
+    // Use CSS order only. Native cards keep their parents, handlers and DOM indices.
+    const children = [...state.list.children].filter(el => el !== state.host);
+    const slots = children.map((el, i) => cards.has(el) ? i : -1).filter(i => i >= 0);
+    let index = 0;
+    const positioned = new Set();
+    for (const [name, members] of groups) {
+      if (!state.rows.has(name)) state.rows.set(name, makeRow(state, name));
+      position(state.rows.get(name), slots[index] * 2);
+      for (const el of members) {
+        setAttr(el, 'data-cpl-position', '');
+        position(el, slots[index++] * 2 + 1);
+        positioned.add(el);
+      }
+    }
     for (const [i, el] of children.entries()) {
-      if (!names.has(el)) {
-        el.style.setProperty(orderVar, String(i * 2));
-        continue;
-      }
-      const position = slots.pop() * 2;
-      let row = state.rows.get(el);
-      if (!row) {
-        row = document.createElement('button');
-        row.type = 'button';
-        row.setAttribute(own, 'row');
-        row.append(document.createElement('span'));
-        row.addEventListener('click', event => {
-          event.stopPropagation();
-          expand(state, state.open === el ? null : el);
-          // When the previous card above collapses, keep the tapped name in view.
-          if (row.getBoundingClientRect().top < list.parentElement.getBoundingClientRect().top)
-            row.scrollIntoView({ block: 'nearest' });
-        });
-        state.rows.set(el, row);
-      }
-      if (row.firstChild.textContent !== names.get(el)) row.firstChild.textContent = names.get(el);
-      if (row.parentElement !== list) list.insertBefore(row, el);
-      row.style.setProperty(orderVar, String(position));
-      el.style.setProperty(orderVar, String(position + 1));
+      if (cards.has(el) || el.matches(layers + ',' + editor) || el.querySelector(editor) ||
+          /^(absolute|fixed)$/.test(getComputedStyle(el).position)) continue;
+      setAttr(el, 'data-cpl-position', '');
+      position(el, i * 2);
+      positioned.add(el);
+      if (el.hasAttribute(cardAttr)) el.removeAttribute(cardAttr);
     }
+    for (const el of state.positioned) if (!positioned.has(el)) release(el);
+    state.positioned = positioned;
+    if (!state.host.isConnected) state.list.append(state.host);
     expand(state, state.open);
   }
 
+  const pending = new Set();
   let frame = 0;
-  function refresh() {
+  function flush() {
     frame = 0;
-    for (const heading of headings) {
+    for (const heading of pending) {
       if (heading.isConnected && [...heading.childNodes].some(n =>
         n.nodeType === Node.TEXT_NODE && norm(n.data) === title)) render(heading);
       else {
@@ -208,23 +280,41 @@
         headings.delete(heading);
       }
     }
+    pending.clear();
   }
-  const queue = () => { if (!frame) frame = requestAnimationFrame(refresh); };
+  function queue(heading) {
+    pending.add(heading);
+    if (!frame) frame = requestAnimationFrame(flush);
+  }
+
   collectHeadings(document.body);
-  if (headings.size) queue();
+  for (const heading of headings) queue(heading);
   new MutationObserver(records => {
-    let changed = false;
+    const changes = [];
     for (const record of records) {
       const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-      if (target?.closest('[' + own + ']')) continue;
+      if (!target || target.closest('[' + own + ']')) continue;
       if (record.type === 'characterData') collectHeadings(record.target);
       else {
         const nodes = [...record.addedNodes, ...record.removedNodes];
-        if (nodes.length && nodes.every(n => n.nodeType === 1 && n.hasAttribute(own))) continue;
+        if (nodes.every(n => n.nodeType === 1 && n.hasAttribute(own))) continue;
         for (const node of record.addedNodes) collectHeadings(node);
       }
-      changed = true;
+      changes.push({ record, target });
     }
-    if (changed && headings.size) queue();
+    if (!changes.length) return;
+    for (const heading of headings) {
+      const state = states.get(heading);
+      if (!state || !heading.isConnected || !state.list.isConnected) { queue(heading); continue; }
+      // Menu insertion, typing and edits outside the picker must leave it still.
+      for (const {record, target} of changes) {
+        if (target === heading || target === state.list) { queue(heading); break; }
+        const card = target.closest('[' + cardAttr + ']');
+        const info = state.cards.get(card);
+        if (info && (record.target === info.node || !card.contains(info.node))) {
+          queue(heading); break;
+        }
+      }
+    }
   }).observe(document.body, { childList: true, subtree: true, characterData: true });
 })();
