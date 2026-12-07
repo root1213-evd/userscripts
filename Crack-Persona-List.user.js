@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 페소 목록 접기
 // @namespace    crack-persona-list
-// @version      1.1.0
+// @version      1.2.0
 // @description  같은 이름의 대화 프로필을 한 줄로 묶고 누르면 상세 카드를 함께 펼칩니다.
 // @match        https://crack.wrtn.ai/*
 // @updateURL    https://raw.githubusercontent.com/root1213-evd/userscripts/main/Crack-Persona-List.user.js
@@ -38,9 +38,13 @@
       background: rgba(128,128,128,.14); color: inherit; font: inherit;
       font-weight: 600; line-height: 1.35; text-align: start; cursor: pointer;
     }
-    button[data-cpl-ui="row"] span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    button[data-cpl-ui="row"] span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    button[data-cpl-ui="row"] small {
+      flex: none; opacity: .75; font-size: .85em; font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
     button[data-cpl-ui="row"]::after {
-      content: ''; width: 7px; height: 7px; margin-inline-end: 3px;
+      content: ''; flex: none; width: 7px; height: 7px; margin-inline-start: auto; margin-inline-end: 3px;
       border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
       transform: rotate(45deg); opacity: .65;
     }
@@ -53,6 +57,9 @@
   const headings = new Set();
   const states = new Map();
   const ignored = 'script,style,template,textarea,input,[contenteditable="true"],[' + own + ']';
+  const currentLabel = '현재';
+  const selectionAttributes = ['aria-current', 'aria-selected', 'aria-checked'];
+  const selectedCard = '[aria-current="true"],[aria-selected="true"],[aria-checked="true"]';
   const menu = 'button,[role="button"],[aria-haspopup],svg';
   const layers = '[role="menu"],[role="menuitem"],[role="listbox"],[popover],[data-radix-popper-content-wrapper],dialog,[role="dialog"],[aria-modal="true"]';
   const editor = 'form,input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),textarea,[contenteditable="true"]';
@@ -189,6 +196,7 @@
     const label = document.createElement('span');
     label.textContent = name;
     row.append(label);
+    if (name !== currentLabel) row.append(document.createElement('small'));
     row.addEventListener('click', event => {
       event.stopPropagation();
       expand(state, state.open === name ? null : name);
@@ -244,9 +252,25 @@
     const slots = children.map((el, i) => cards.has(el) ? i : -1).filter(i => i >= 0);
     let index = 0;
     const positioned = new Set();
-    for (const [name, members] of groups) {
+    // The existing picker exposes its current card as a separate "현재" row.
+    // Also handle pickers that mark the selected card itself with ARIA.
+    let pinned = currentLabel;
+    if (!groups.has(pinned)) {
+      const active = [...cards].find(([el]) => el.matches(selectedCard));
+      pinned = active?.[1].name;
+    }
+    const names = [...groups.keys()].filter(name => name !== pinned);
+    if (groups.has(pinned)) names.unshift(pinned);
+    for (const name of names) {
+      const members = groups.get(name);
       if (!state.rows.has(name)) state.rows.set(name, makeRow(state, name));
-      position(state.rows.get(name), slots[index] * 2);
+      const row = state.rows.get(name);
+      if (name !== currentLabel) {
+        const count = String(members.length);
+        if (row.lastElementChild.textContent !== count) row.lastElementChild.textContent = count;
+        setAttr(row, 'aria-label', name + ', ' + count + '개');
+      }
+      position(row, slots[index] * 2);
       for (const el of members) {
         setAttr(el, 'data-cpl-position', '');
         position(el, slots[index++] * 2 + 1);
@@ -294,7 +318,9 @@
     for (const record of records) {
       const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
       if (!target || target.closest('[' + own + ']')) continue;
-      if (record.type === 'characterData') collectHeadings(record.target);
+      if (record.type === 'attributes') {
+        if (!target.hasAttribute(cardAttr)) continue;
+      } else if (record.type === 'characterData') collectHeadings(record.target);
       else {
         const nodes = [...record.addedNodes, ...record.removedNodes];
         if (nodes.every(n => n.nodeType === 1 && n.hasAttribute(own))) continue;
@@ -311,10 +337,10 @@
         if (target === heading || target === state.list) { queue(heading); break; }
         const card = target.closest('[' + cardAttr + ']');
         const info = state.cards.get(card);
-        if (info && (record.target === info.node || !card.contains(info.node))) {
+        if (info && (record.type === 'attributes' || record.target === info.node || !card.contains(info.node))) {
           queue(heading); break;
         }
       }
     }
-  }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  }).observe(document.body, { childList: true, subtree: true, characterData: true, attributeFilter: selectionAttributes });
 })();
