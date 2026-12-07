@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 페소 목록 접기
 // @namespace    crack-persona-list
-// @version      1.2.0
+// @version      1.3.0
 // @description  같은 이름의 대화 프로필을 한 줄로 묶고 누르면 상세 카드를 함께 펼칩니다.
 // @match        https://crack.wrtn.ai/*
 // @updateURL    https://raw.githubusercontent.com/root1213-evd/userscripts/main/Crack-Persona-List.user.js
@@ -24,13 +24,17 @@
       display: flex !important; flex-direction: column !important;
     }
     [data-cpl-list] > [data-cpl-ui="groups"] { display: contents !important; }
-    [data-cpl-list] > [data-cpl-position], button[data-cpl-ui="row"] {
+    [data-cpl-list] > [data-cpl-position], [data-cpl-ui="separator"], button[data-cpl-ui="row"] {
       order: var(--cpl-position) !important;
     }
     [data-cpl-list] > [data-cpl-front]:has([role="menu"], [role="menuitem"], [popover], [data-radix-popper-content-wrapper]) {
       z-index: 1;
     }
     [data-cpl-list] > [data-cpl-card="closed"] { display: none !important; }
+    [data-cpl-ui="separator"] {
+      flex: none; align-self: stretch; height: 0; margin: 0 2px;
+      border: 0; border-top: 1px solid rgba(128,128,128,.55); pointer-events: none;
+    }
     button[data-cpl-ui="row"] {
       box-sizing: border-box; flex: none; width: 100%; min-height: 44px;
       display: flex; align-items: center; gap: 12px; padding: 9px 14px;
@@ -58,6 +62,7 @@
   const states = new Map();
   const ignored = 'script,style,template,textarea,input,[contenteditable="true"],[' + own + ']';
   const currentLabel = '현재';
+  const currentKey = Symbol('current profile');
   const selectionAttributes = ['aria-current', 'aria-selected', 'aria-checked'];
   const selectedCard = '[aria-current="true"],[aria-selected="true"],[aria-checked="true"]';
   const menu = 'button,[role="button"],[aria-haspopup],svg';
@@ -85,6 +90,7 @@
         card.querySelector(editor)) return null;
     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     let first = null;
+    let badge = null;
     while (walker.nextNode()) {
       const node = walker.currentNode;
       const skip = node.parentElement.closest('svg,script,style,[hidden],[aria-hidden="true"],[' + own + '],' + layers);
@@ -92,12 +98,14 @@
       if (skip && skip !== card && card.contains(skip)) continue;
       for (const part of node.data.trim().split(/\n/).map(norm).filter(Boolean)) {
         if (/^(?:[⋯….]+|더보기|메뉴 열기)$/.test(part)) continue;
-        if (first) return { ...first, hasDetails: true };
+        if (part === currentLabel && !badge) { badge = node; continue; }
+        if (first) return { ...first, badge, hasDetails: true };
         if (utility.test(part) || part.length > 120) return null;
         first = { name: part.normalize('NFC'), node };
       }
     }
-    return first && card.querySelector(menu) ? first : null;
+    if (first && (badge || card.querySelector(menu))) return { ...first, badge };
+    return null;
   }
 
   function locate(heading) {
@@ -156,8 +164,13 @@
 
   function expand(state, name) {
     state.open = name;
-    for (const [card, info] of state.cards)
-      setAttr(card, cardAttr, info.name === name ? 'open' : 'closed');
+    for (const [card, info] of state.cards) {
+      const inCurrent = name === currentKey && card === state.current;
+      const inGroup = name === info.name && state.positions.has(card);
+      setAttr(card, cardAttr, inCurrent || inGroup ? 'open' : 'closed');
+      if (inCurrent) position(card, state.top + 1);
+      else if (state.positions.has(card)) position(card, state.positions.get(card));
+    }
     for (const [key, row] of state.rows)
       setAttr(row, 'aria-expanded', String(key === name));
   }
@@ -166,7 +179,9 @@
     const {list, branch} = found;
     const host = document.createElement('div');
     host.setAttribute(own, 'groups');
-    const state = { list, branch, host, cards: new Map(), rows: new Map(), open: null,
+    const divider = document.createElement('hr');
+    divider.setAttribute(own, 'separator');
+    const state = { list, branch, host, divider, current: null, positions: new Map(), top: 0, cards: new Map(), rows: new Map(), open: null,
       positioned: new Set(), front: null };
     // Preserve native targeting. A raised card keeps an inline menu above later cards.
     state.onPress = event => {
@@ -194,9 +209,9 @@
     row.type = 'button';
     row.setAttribute(own, 'row');
     const label = document.createElement('span');
-    label.textContent = name;
+    label.textContent = name === currentKey ? currentLabel : name;
     row.append(label);
-    if (name !== currentLabel) row.append(document.createElement('small'));
+    if (name !== currentKey) row.append(document.createElement('small'));
     row.addEventListener('click', event => {
       event.stopPropagation();
       expand(state, state.open === name ? null : name);
@@ -233,18 +248,28 @@
       }
     }
 
+    const entries = [...cards];
+    const active = entries.find(([, info]) => info.badge) ||
+      entries.find(([el]) => el.matches(selectedCard));
+    state.current = active?.[0] || null;
+    // If the site renders a separate summary and saved card for the same ID,
+    // use the saved card's native list position and count that profile once.
+    const idOf = el => el.getAttribute('data-profile-id') || el.getAttribute('data-persona-id');
+    const currentId = state.current && idOf(state.current);
+    const hasSavedCopy = currentId && entries.some(([el]) => el !== state.current && idOf(el) === currentId);
     const groups = new Map();
     for (const [el, info] of [...cards].reverse()) {
+      if (el === state.current && hasSavedCopy) continue;
       if (!groups.has(info.name)) groups.set(info.name, []);
       groups.get(info.name).push(el);
     }
-    if (!groups.has(state.open)) {
+    if (!groups.has(state.open) && !(state.open === currentKey && state.current)) {
       const renamed = [...state.cards].find(([el, info]) => info.name === state.open && cards.has(el));
       state.open = renamed ? cards.get(renamed[0]).name : null;
     }
     state.cards = cards;
     for (const [name, row] of state.rows) {
-      if (!groups.has(name)) { row.remove(); state.rows.delete(name); }
+      if (!groups.has(name) && !(name === currentKey && state.current)) { row.remove(); state.rows.delete(name); }
     }
 
     // Use CSS order only. Native cards keep their parents, handlers and DOM indices.
@@ -252,28 +277,29 @@
     const slots = children.map((el, i) => cards.has(el) ? i : -1).filter(i => i >= 0);
     let index = 0;
     const positioned = new Set();
-    // The existing picker exposes its current card as a separate "현재" row.
-    // Also handle pickers that mark the selected card itself with ARIA.
-    let pinned = currentLabel;
-    if (!groups.has(pinned)) {
-      const active = [...cards].find(([el]) => el.matches(selectedCard));
-      pinned = active?.[1].name;
+    state.positions.clear();
+    state.top = (slots[0] || 0) * 8;
+    if (state.current) {
+      if (!state.rows.has(currentKey)) state.rows.set(currentKey, makeRow(state, currentKey));
+      position(state.rows.get(currentKey), state.top);
+      setAttr(state.current, 'data-cpl-position', '');
+      positioned.add(state.current);
     }
-    const names = [...groups.keys()].filter(name => name !== pinned);
-    if (groups.has(pinned)) names.unshift(pinned);
-    for (const name of names) {
-      const members = groups.get(name);
+    if (state.current && groups.size) {
+      if (state.divider.parentNode !== state.host) state.host.append(state.divider);
+      position(state.divider, state.top + 2);
+    } else state.divider.remove();
+
+    for (const [name, members] of groups) {
       if (!state.rows.has(name)) state.rows.set(name, makeRow(state, name));
       const row = state.rows.get(name);
-      if (name !== currentLabel) {
-        const count = String(members.length);
-        if (row.lastElementChild.textContent !== count) row.lastElementChild.textContent = count;
-        setAttr(row, 'aria-label', name + ', ' + count + '개');
-      }
-      position(row, slots[index] * 2);
+      const count = String(members.length);
+      if (row.lastElementChild.textContent !== count) row.lastElementChild.textContent = count;
+      setAttr(row, 'aria-label', name + ', ' + count + '개');
+      position(row, slots[index] * 8 + 3);
       for (const el of members) {
         setAttr(el, 'data-cpl-position', '');
-        position(el, slots[index++] * 2 + 1);
+        state.positions.set(el, slots[index++] * 8 + 4);
         positioned.add(el);
       }
     }
@@ -281,7 +307,7 @@
       if (cards.has(el) || el.matches(layers + ',' + editor) || el.querySelector(editor) ||
           /^(absolute|fixed)$/.test(getComputedStyle(el).position)) continue;
       setAttr(el, 'data-cpl-position', '');
-      position(el, i * 2);
+      position(el, i * 8);
       positioned.add(el);
       if (el.hasAttribute(cardAttr)) el.removeAttribute(cardAttr);
     }
@@ -337,7 +363,9 @@
         if (target === heading || target === state.list) { queue(heading); break; }
         const card = target.closest('[' + cardAttr + ']');
         const info = state.cards.get(card);
-        if (info && (record.type === 'attributes' || record.target === info.node || !card.contains(info.node))) {
+        if (info && (record.type === 'attributes' || record.target === info.node || !card.contains(info.node) ||
+            record.target === info.badge || (info.badge && !card.contains(info.badge)) ||
+            [...record.addedNodes].some(n => norm(n.textContent || '') === currentLabel))) {
           queue(heading); break;
         }
       }
