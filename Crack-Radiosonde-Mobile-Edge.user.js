@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         📡 Crack Radiosonde (라디오존데)
 // @namespace    igx-radiosonde-live
-// @version      4.4.0.2
+// @version      4.4.0.3
 // @updateURL    none
 // @run-at       document-end
 // @description  크랙(wrtn) 입력창에 Fable 5와 최신 IGX 라디오존데 모델 점수를 표시합니다.
@@ -309,10 +309,7 @@
       background: var(--panel-bg) !important;
       border-radius: 6px 6px 0 0;
       z-index: 2147482999 !important;
-    }
-
-    #igx-live-popup.igx-mobile-strip.igx-menu-overlap {
-      visibility: hidden !important;
+      clip-path: var(--igx-menu-clip, none) !important;
     }
 
     #igx-live-popup.igx-mobile-strip #igx-live-head { min-height: 25px; }
@@ -2542,7 +2539,8 @@ function modelsFromSnapshot(entries) {
 
   function updateMenuOverlap() {
     const strip = popup.getBoundingClientRect();
-    let overlaps = false;
+    let coveredArea = 0;
+    let menuClip = "";
     for (const marker of menuMarkers) {
       if (!marker.isConnected) {
         menuMarkers.delete(marker);
@@ -2551,10 +2549,21 @@ function modelsFromSnapshot(entries) {
       const menu = marker.nodeType === Node.TEXT_NODE ? replyMenuFor(marker) : marker;
       if (!menu || !menu.getClientRects().length || getComputedStyle(menu).visibility !== "visible") continue;
       const rect = menu.getBoundingClientRect();
-      if (rect.width && rect.height && rect.left < strip.right && rect.right > strip.left &&
-          rect.top < strip.bottom && rect.bottom > strip.top) overlaps = true;
+      const left = Math.max(rect.left, strip.left) - strip.left;
+      const top = Math.max(rect.top, strip.top) - strip.top;
+      const right = Math.min(rect.right, strip.right) - strip.left;
+      const bottom = Math.min(rect.bottom, strip.bottom) - strip.top;
+      if (right <= left || bottom <= top) continue;
+      // The panel and its menu items may all match. Use the panel footprint.
+      const area = (right - left) * (bottom - top);
+      if (area <= coveredArea) continue;
+      coveredArea = area;
+      const outer = `M0 0 H${strip.width} V${strip.height} H0 Z`;
+      const hole = `M${left} ${top} H${right} V${bottom} H${left} Z`;
+      menuClip = `path(evenodd, "${outer} ${hole}")`;
     }
-    popup.classList.toggle("igx-menu-overlap", overlaps);
+    if (menuClip) popup.style.setProperty("--igx-menu-clip", menuClip);
+    else popup.style.removeProperty("--igx-menu-clip");
   }
 
   function scheduleMenuCheck() {
@@ -2579,7 +2588,7 @@ function modelsFromSnapshot(entries) {
   function clearMobileAnchor() {
     menuObserver.disconnect();
     menuMarkers.clear();
-    popup.classList.remove("igx-menu-overlap");
+    popup.style.removeProperty("--igx-menu-clip");
     mobileObserver.disconnect();
     mobileAnchor = null;
     popup.classList.remove("igx-mobile-strip");
