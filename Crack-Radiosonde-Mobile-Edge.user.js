@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         📡 Crack Radiosonde (라디오존데)
 // @namespace    igx-radiosonde-live
-// @version      4.4.0.1
+// @version      4.4.0.2
 // @updateURL    none
 // @run-at       document-end
 // @description  크랙(wrtn) 입력창에 Fable 5와 최신 IGX 라디오존데 모델 점수를 표시합니다.
@@ -309,6 +309,10 @@
       background: var(--panel-bg) !important;
       border-radius: 6px 6px 0 0;
       z-index: 2147482999 !important;
+    }
+
+    #igx-live-popup.igx-mobile-strip.igx-menu-overlap {
+      visibility: hidden !important;
     }
 
     #igx-live-popup.igx-mobile-strip #igx-live-head { min-height: 25px; }
@@ -2505,7 +2509,77 @@ function modelsFromSnapshot(entries) {
   let mobileFrame = 0;
   const mobileObserver = new ResizeObserver(scheduleMobilePosition);
 
+  // Some versions render the reply menu as plain divs without ARIA roles.
+  // Keep its branch label as a marker even while an existing menu is hidden.
+  const menuSelector = '[role="menu"],[role="menuitem"],[popover]';
+  const menuMarkers = new Set();
+  let menuFrame = 0;
+
+  function rememberMenus(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (node.nodeValue.trim() === "분기") menuMarkers.add(node);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || popup.contains(node) || settingsArea.contains(node)) return;
+    if (node.matches(menuSelector)) menuMarkers.add(node);
+    for (const menu of node.querySelectorAll(menuSelector)) menuMarkers.add(menu);
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (walker.currentNode.nodeValue.trim() === "분기") menuMarkers.add(walker.currentNode);
+    }
+  }
+
+  function replyMenuFor(label) {
+    for (let el = label.parentElement; el && el !== document.body; el = el.parentElement) {
+      const bounds = el.getBoundingClientRect();
+      if (bounds.height > 480) break;
+      const text = el.textContent;
+      if (text.length > 180) break;
+      if (text.includes("수정") && text.includes("분기")) return el;
+    }
+    return null;
+  }
+
+  function updateMenuOverlap() {
+    const strip = popup.getBoundingClientRect();
+    let overlaps = false;
+    for (const marker of menuMarkers) {
+      if (!marker.isConnected) {
+        menuMarkers.delete(marker);
+        continue;
+      }
+      const menu = marker.nodeType === Node.TEXT_NODE ? replyMenuFor(marker) : marker;
+      if (!menu || !menu.getClientRects().length || getComputedStyle(menu).visibility !== "visible") continue;
+      const rect = menu.getBoundingClientRect();
+      if (rect.width && rect.height && rect.left < strip.right && rect.right > strip.left &&
+          rect.top < strip.bottom && rect.bottom > strip.top) overlaps = true;
+    }
+    popup.classList.toggle("igx-menu-overlap", overlaps);
+  }
+
+  function scheduleMenuCheck() {
+    if (!mobileAnchor || menuFrame) return;
+    menuFrame = requestAnimationFrame(() => {
+      menuFrame = 0;
+      if (mobileAnchor) updateMenuOverlap();
+    });
+  }
+
+  const menuObserver = new MutationObserver(records => {
+    let externalChange = false;
+    for (const record of records) {
+      if (popup.contains(record.target) || settingsArea.contains(record.target)) continue;
+      externalChange = true;
+      if (record.type === "childList") record.addedNodes.forEach(rememberMenus);
+      if (record.type === "characterData") rememberMenus(record.target);
+    }
+    if (externalChange && menuMarkers.size) scheduleMenuCheck();
+  });
+
   function clearMobileAnchor() {
+    menuObserver.disconnect();
+    menuMarkers.clear();
+    popup.classList.remove("igx-menu-overlap");
     mobileObserver.disconnect();
     mobileAnchor = null;
     popup.classList.remove("igx-mobile-strip");
@@ -2527,6 +2601,7 @@ function modelsFromSnapshot(entries) {
     popup.style.setProperty("--igx-strip-left", rect.left + "px");
     popup.style.setProperty("--igx-strip-width", rect.width + "px");
     popup.style.setProperty("--igx-strip-top", rect.top + "px");
+    if (menuMarkers.size) updateMenuOverlap();
   }
 
   function findMobileAnchor(field) {
@@ -2556,6 +2631,13 @@ function modelsFromSnapshot(entries) {
     }
     const anchor = findMobileAnchor(field);
     if (currentInlineHost) clearInlineHost();
+    if (!mobileAnchor) {
+      rememberMenus(document.body);
+      menuObserver.observe(document.body, {
+        childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ["class", "style", "hidden", "aria-hidden", "data-state", "open"]
+      });
+    }
     if (mobileAnchor !== anchor) {
       mobileObserver.disconnect();
       mobileAnchor = anchor;
@@ -2567,6 +2649,8 @@ function modelsFromSnapshot(entries) {
     return true;
   }
 
+  document.addEventListener("transitionend", scheduleMenuCheck, true);
+  document.addEventListener("animationend", scheduleMenuCheck, true);
   window.addEventListener("scroll", scheduleMobilePosition, {capture: true, passive: true});
   window.visualViewport?.addEventListener("resize", scheduleMobilePosition, {passive: true});
   window.visualViewport?.addEventListener("scroll", scheduleMobilePosition, {passive: true});
