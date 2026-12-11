@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         📡 Crack Radiosonde (라디오존데)
 // @namespace    igx-radiosonde-live
-// @version      4.4.0.3
+// @version      4.4.0.4
 // @updateURL    none
 // @run-at       document-end
 // @description  크랙(wrtn) 입력창에 Fable 5와 최신 IGX 라디오존데 모델 점수를 표시합니다.
@@ -300,15 +300,15 @@
     }
 
     #igx-live-popup.igx-mobile-strip {
-      position: fixed !important;
-      left: var(--igx-strip-left) !important;
-      top: var(--igx-strip-top) !important;
+      position: absolute !important;
+      left: var(--igx-strip-left, 0px) !important;
+      top: var(--igx-strip-top, 0px) !important;
       right: auto !important;
-      width: var(--igx-strip-width) !important;
+      width: var(--igx-strip-width, 100px) !important;
       transform: translateY(-100%) !important;
       background: var(--panel-bg) !important;
       border-radius: 6px 6px 0 0;
-      z-index: 2147482999 !important;
+      z-index: auto !important;
       clip-path: var(--igx-menu-clip, none) !important;
     }
 
@@ -2607,9 +2607,17 @@ function modelsFromSnapshot(entries) {
 
   function positionMobileStrip() {
     const rect = mobileAnchor.getBoundingClientRect();
-    popup.style.setProperty("--igx-strip-left", rect.left + "px");
-    popup.style.setProperty("--igx-strip-width", rect.width + "px");
-    popup.style.setProperty("--igx-strip-top", rect.top + "px");
+    // Compare both boxes in viewport coordinates. A transformed or scrolled
+    // chat panel can give an absolutely positioned child a different origin.
+    const current = popup.getBoundingClientRect();
+    if (!current.width || !current.height) return;
+    const scaleX = current.width / (popup.offsetWidth || current.width);
+    const scaleY = current.height / (popup.offsetHeight || current.height);
+    const left = parseFloat(popup.style.getPropertyValue("--igx-strip-left")) || 0;
+    const top = parseFloat(popup.style.getPropertyValue("--igx-strip-top")) || 0;
+    popup.style.setProperty("--igx-strip-left", left + (rect.left - current.left) / scaleX + "px");
+    popup.style.setProperty("--igx-strip-top", top + (rect.top - current.bottom) / scaleY + "px");
+    popup.style.setProperty("--igx-strip-width", rect.width / scaleX + "px");
     if (menuMarkers.size) updateMenuOverlap();
   }
 
@@ -2630,6 +2638,22 @@ function modelsFromSnapshot(entries) {
       }
     }
     return fallback;
+  }
+
+  function mobileStripHost(anchor) {
+    // Stay in the composer's paint order so the native drawer and scrim
+    // naturally cover the strip throughout the swipe animation.
+    let host = anchor.matches("input,textarea,[contenteditable],button") ? anchor.parentElement : anchor;
+    const stripTop = anchor.getBoundingClientRect().top - (popup.offsetHeight || 28);
+    for (let el = host; el && el !== document.body; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      const clips = /hidden|clip|auto|scroll/.test(style.overflowY) ||
+        /paint|strict|content/.test(style.contain) || (style.clipPath && style.clipPath !== "none");
+      if (clips && el.getBoundingClientRect().top + el.clientTop > stripTop) {
+        host = el.parentElement;
+      }
+    }
+    return host;
   }
 
   function attachMobileStrip() {
@@ -2653,7 +2677,8 @@ function modelsFromSnapshot(entries) {
       mobileObserver.observe(anchor);
     }
     popup.classList.add("igx-mobile-strip");
-    if (popup.parentNode !== document.body) document.body.appendChild(popup);
+    const host = mobileStripHost(anchor);
+    if (popup.parentNode !== host) host.appendChild(popup);
     positionMobileStrip();
     return true;
   }
