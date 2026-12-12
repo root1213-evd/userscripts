@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.0.0
-// @description  채팅 입력창 아래에 보이는 작은 여백을 없앱니다.
+// @version      1.1.0
+// @description  키보드를 열고 닫을 때 둥근 채팅 입력창을 보이는 화면 하단에 맞춥니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
 // @grant        none
@@ -15,24 +15,16 @@
   const fields = 'textarea, input[type="text"], [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]';
   const controls = 'button, [role="button"], input[type="submit"]';
   const mobile = matchMedia('(max-width: 900px), (pointer: coarse)');
-  const css = document.createElement('style');
-  css.textContent = `
-    [data-crack-input-dock] { translate: 0 var(--crack-input-dock-y) !important; }
-    [data-crack-input-dock-edge] {
-      border-bottom-left-radius: 0 !important;
-      border-bottom-right-radius: 0 !important;
-    }
-  `;
-  document.head.append(css);
-
-  let card, layer, frame, shift = 0;
+  const viewport = window.visualViewport;
+  const keyboard = navigator.virtualKeyboard;
   const observer = new ResizeObserver(schedule);
+  let card, layer, correction;
+  let shift = 0, frame = 0, settleUntil = 0;
+
   function reset() {
     observer.disconnect();
-    card?.removeAttribute('data-crack-input-dock-edge');
-    layer?.removeAttribute('data-crack-input-dock');
-    layer?.style.removeProperty('--crack-input-dock-y');
-    card = layer = null;
+    correction?.cancel();
+    correction = card = layer = null;
     shift = 0;
   }
 
@@ -41,12 +33,16 @@
       const hint = ['placeholder', 'aria-label', 'data-placeholder'].map(a => field.getAttribute(a)).join(' ');
       if (!field.closest('.__chat_input_textarea') && !/메[시세]지.{0,10}(보내|입력)|채팅.{0,8}입력|(?:type|send) a message/i.test(hint)) continue;
       if (!field.getClientRects().length || field.closest('dialog,[role="dialog"],[aria-modal="true"]')) continue;
+
       let fallback = null;
       for (let box = field.parentElement; box && box !== document.body; box = box.parentElement) {
         const rect = box.getBoundingClientRect();
-        if (rect.height > Math.max(250, bottom * 0.55)) break;
+        if (rect.height > Math.max(250, innerHeight * 0.55)) break;
         if (rect.width < document.documentElement.clientWidth * 0.55 || !box.querySelector(controls)) continue;
-        if (Math.abs(bottom - rect.bottom) > 56) continue;
+        // A keyboard can resize only the visual viewport. The original card
+        // can still be pinned to the layout viewport when we first see it.
+        if (Math.min(Math.abs(bottom - rect.bottom), Math.abs(innerHeight - rect.bottom)) > 96 &&
+            !field.matches(':focus, :focus-within')) continue;
         fallback ??= box;
         const style = getComputedStyle(box);
         if (parseFloat(style.borderBottomLeftRadius) > 0 || parseFloat(style.borderBottomRightRadius) > 0) return box;
@@ -55,49 +51,77 @@
     }
   }
 
+  function attach(nextCard) {
+    card = layer = nextCard;
+    const rect = card.getBoundingClientRect();
+    // Carry compact clipping wrappers along with the input.
+    for (let p = card.parentElement; p && p !== document.body; p = p.parentElement) {
+      const bounds = p.getBoundingClientRect();
+      if (bounds.height > rect.height + 64 || bounds.top < rect.top - 48 || bounds.bottom > rect.bottom + 1) break;
+      layer = p;
+    }
+    observer.observe(card);
+    if (layer !== card) observer.observe(layer);
+    if (layer.parentElement) observer.observe(layer.parentElement);
+  }
+
   function update() {
     frame = 0;
-    const viewport = window.visualViewport;
-    if (!mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
-    const bottom = viewport ? viewport.offsetTop + viewport.height : innerHeight;
+    if (document.hidden || !mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
+    let bottom = viewport ? viewport.offsetTop + viewport.height : innerHeight;
+    const keys = keyboard?.boundingRect;
+    if (keyboard?.overlaysContent && keys?.height > 0 && keys.bottom >= bottom - 1 &&
+        keys.width >= document.documentElement.clientWidth * 0.9) bottom = Math.min(bottom, keys.top);
 
-    if (!card?.isConnected || !card.getClientRects().length || !card.querySelector(fields)) {
+    if (!card?.isConnected || !card.getClientRects().length || !card.querySelector(fields) || !layer?.contains(card)) {
       reset();
-      card = locate(bottom);
-      if (!card) return;
-      layer = card;
-      const rect = card.getBoundingClientRect();
-      // Move compact outer wrappers too, so overflow clipping follows the input.
-      for (let p = card.parentElement; p && p !== document.body; p = p.parentElement) {
-        const bounds = p.getBoundingClientRect();
-        if (bounds.height > rect.height + 64 || bounds.top < rect.top - 48 || bounds.bottom > rect.bottom + 1) break;
-        layer = p;
-      }
-      // Preserve any site-controlled translation, e.g. a keyboard animation.
-      if (getComputedStyle(layer).translate !== 'none') return reset();
-      observer.observe(card);
-      if (layer !== card) observer.observe(layer);
-      if (layer.parentElement) observer.observe(layer.parentElement);
+      const candidate = locate(bottom);
+      if (candidate) attach(candidate);
     }
 
-    const gap = bottom - card.getBoundingClientRect().bottom + shift;
-    const next = gap > 0 && gap <= 56 ? gap : 0;
-    if (next === shift) return;
-    shift = next;
-    layer.style.setProperty('--crack-input-dock-y', next + 'px');
-    layer.toggleAttribute('data-crack-input-dock', next > 0);
-    card.toggleAttribute('data-crack-input-dock-edge', next > 0);
+    if (card) {
+      const gap = bottom - card.getBoundingClientRect().bottom;
+      if (Math.abs(gap) >= 0.5) {
+        shift = Math.round((shift + gap) * 2) / 2;
+        // Add to the site's movement rather than replacing its keyboard transform.
+        // Leave the width, corner radius and original DOM untouched.
+        if (shift === 0) {
+          correction?.cancel();
+          correction = null;
+        } else {
+          const pose = {translate: '0px ' + shift + 'px'};
+          if (correction) correction.effect.setKeyframes([pose, pose]);
+          else {
+            correction = layer.animate([pose, pose], {duration: 1, fill: 'both', composite: 'add'});
+            correction.pause();
+            correction.currentTime = 0;
+          }
+        }
+      }
+    }
+    if (performance.now() < settleUntil) schedule();
   }
 
   function schedule() {
     if (!frame) frame = requestAnimationFrame(update);
   }
 
+  function followKeyboard() {
+    // Edge may finish laying out its bottom bar after the last viewport event.
+    settleUntil = performance.now() + 800;
+    schedule();
+  }
+
   new MutationObserver(schedule).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
-  window.addEventListener('resize', schedule);
+  window.addEventListener('resize', followKeyboard);
   window.addEventListener('scroll', schedule, {passive: true});
-  window.visualViewport?.addEventListener('resize', schedule);
-  window.visualViewport?.addEventListener('scroll', schedule);
-  mobile.addEventListener('change', schedule);
-  schedule();
+  viewport?.addEventListener('resize', followKeyboard);
+  viewport?.addEventListener('scroll', followKeyboard);
+  keyboard?.addEventListener('geometrychange', followKeyboard);
+  document.addEventListener('focusin', followKeyboard);
+  document.addEventListener('focusout', followKeyboard);
+  document.addEventListener('visibilitychange', followKeyboard);
+  window.addEventListener('pageshow', followKeyboard);
+  mobile.addEventListener('change', followKeyboard);
+  followKeyboard();
 })();
