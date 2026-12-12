@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.2.0
-// @description  키보드를 열면 입력창 밑면을 키보드 상단에, 닫으면 화면 하단에 맞춥니다.
+// @version      1.3.0
+// @description  입력창을 키보드 또는 화면 하단에 맞추고 채팅 여백 탭으로 상단 메뉴를 열고 닫습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
 // @grant        none
@@ -107,9 +107,139 @@
     if (layer.parentElement) observer.observe(layer.parentElement);
   }
 
+  const barMark = 'data-crack-dock-topbar';
+  const message = '[data-message-group-id], .wrtn-markdown';
+  const interactive = 'a, button, input, textarea, select, label, summary, svg, img, video, canvas, [tabindex="0"], .cursor-pointer, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="link"], [role="menu"], [role="dialog"], [role="navigation"], [aria-modal="true"], [aria-haspopup], dialog, nav, aside, [popover], #igx-live-popup, #igx-live-settings';
+  let bars = [], barStyle, headerRoom, headersOpen = false, press;
+  let headerWidth = 0, checkedLayout = false;
+
+  function clearHeaders() {
+    for (const {node} of bars) node.removeAttribute(barMark);
+    bars = [];
+    barStyle?.remove();
+    barStyle = null;
+    headersOpen = false;
+    headerRoom = null;
+    checkedLayout = false;
+    press = null;
+  }
+
+  function drawHeaders() {
+    if (!barStyle) {
+      barStyle = document.createElement('style');
+      document.head.append(barStyle);
+    }
+    barStyle.textContent = bars.map(({node, top, size, display, position}, index) => {
+      node.setAttribute(barMark, String(index));
+      const selector = '[' + barMark + '="' + index + '"]';
+      if (!headersOpen) return selector + '{display:none!important}';
+      return selector + '{display:' + display + '!important;position:' + position +
+        '!important;top:' + top + 'px!important;bottom:auto!important;height:' + size +
+        'px!important;max-height:none!important;min-height:' + size + 'px!important;box-sizing:border-box!important;' +
+        'translate:none!important;transform:none!important;margin-top:0!important;' +
+        'opacity:1!important;visibility:visible!important;transition:none!important}';
+    }).join('\n');
+  }
+
+  // Identify the compact full-width shell(s) containing the logo/menu and room
+  // actions. Depending on the mobile layout both rows can share a moving parent.
+  function syncHeaders(width) {
+    if (headerRoom !== location.pathname || Math.abs(width - headerWidth) > 3) {
+      clearHeaders();
+      headerRoom = location.pathname;
+      headerWidth = width;
+    }
+    if (checkedLayout && bars.every(({node}) => node.isConnected)) return;
+    checkedLayout = true;
+    const oldCount = bars.length;
+    bars = bars.filter(({node}) => node.isConnected);
+    const editorTop = card.getBoundingClientRect().top;
+    const found = new Set();
+    for (let y = 10; y < Math.min(126, editorTop); y += 16) {
+      for (let node = document.elementFromPoint(width / 2, y); node && node !== document.body; node = node.parentElement) {
+        if (node.closest(message + ',dialog,aside,[role="dialog"],[aria-modal="true"],[popover]')) break;
+        const rect = node.getBoundingClientRect();
+        if (rect.height > 138) break;
+        if (rect.width < width * .82 || rect.height < 32 || rect.top < -1 || rect.top > 80 ||
+            node.contains(card) || node.querySelector(message)) continue;
+        // Icon-only React controls may be divs. Check that independent control
+        // graphics actually occupy both ends, or a title and right-side actions.
+        const icons = Array.from(node.querySelectorAll('svg,img,button,[role="button"],a')).map(el => el.getBoundingClientRect())
+          .filter(r => r.width > 5 && r.width < width * .45 && r.height > 5);
+        if (!icons.some(r => r.right > width * .73) ||
+            !(icons.some(r => r.left < width * .28) ||
+              (node.textContent.trim() && icons.some(r => r.right < width * .86)))) continue;
+        found.add(node);
+      }
+    }
+    const roots = [...found].filter(node => ![...found].some(other => other !== node && other.contains(node)));
+    const additions = roots.filter(node => !bars.some(b => b.node.contains(node) || node.contains(b.node)));
+    if (!additions.length) {
+      if (bars.length !== oldCount && barStyle) drawHeaders();
+      return;
+    }
+    for (const node of additions) {
+      const rect = node.getBoundingClientRect(), css = getComputedStyle(node);
+      const position = ['absolute', 'fixed'].includes(css.position) ? css.position : 'sticky';
+      const top = position === 'absolute' ? node.offsetTop : Math.max(0, Math.round(rect.top));
+      bars.push({node, top, size: rect.height, display: css.display, position});
+    }
+    drawHeaders();
+  }
+
+  function chatMargin(event) {
+    const el = event.target;
+    if (!card || !bars.length || el.nodeType !== 1 || el.closest(interactive) ||
+        layer.contains(el) || bars.some(b => b.node.contains(el)) ||
+        event.clientY >= card.getBoundingClientRect().top) return false;
+    const group = document.querySelector(message);
+    let surface = group?.parentElement;
+    while (surface && surface !== document.body &&
+           !/(auto|scroll)/.test(getComputedStyle(surface).overflowY) &&
+           !surface.matches('.stick-to-bottom,main')) surface = surface.parentElement;
+    if (!el.closest(message + ',.stick-to-bottom') &&
+        !(surface && surface !== document.body && surface.contains(el))) return false;
+
+    // A paragraph's box includes its empty right gutter. Only reject a tap
+    // on an actual glyph, so gutters and the space between messages work.
+    const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    const textNode = range?.startContainer;
+    if (textNode?.nodeType === 3 && textNode.length) {
+      const i = range.startOffset;
+      range.setStart(textNode, Math.max(0, i - 1));
+      range.setEnd(textNode, Math.min(textNode.length, i + 1));
+      if ([...range.getClientRects()].some(r => event.clientX >= r.left && event.clientX <= r.right &&
+          event.clientY >= r.top && event.clientY <= r.bottom)) return false;
+    }
+    return true;
+  }
+
+  document.addEventListener('pointerdown', event => {
+    press = event.isPrimary && event.button === 0 && chatMargin(event)
+      ? {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp} : null;
+  }, true);
+  function moved(event) {
+    return Math.hypot(event.clientX - press.x, event.clientY - press.y) > 8;
+  }
+  document.addEventListener('pointermove', event => {
+    if (press && press.id === event.pointerId && moved(event)) press = null;
+  }, {capture: true, passive: true});
+  document.addEventListener('pointercancel', () => { press = null; }, true);
+  document.addEventListener('pointerup', event => {
+    if (press && press.id === event.pointerId && !moved(event) && event.timeStamp - press.time < 450 &&
+        !window.getSelection()?.toString() && chatMargin(event)) {
+      headersOpen = !headersOpen;
+      drawHeaders();
+    }
+    press = null;
+  }, true);
+
   function update() {
     frame = 0;
-    if (document.hidden || !mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
+    if (document.hidden || !mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) {
+      clearHeaders();
+      return reset();
+    }
     const height = viewport?.height || innerHeight;
     const width = document.documentElement.clientWidth;
     if (Math.abs(width - layoutWidth) > 4) {
@@ -133,7 +263,8 @@
       if (candidate) attach(candidate);
     }
 
-    if (!card) return;
+    if (!card) return clearHeaders();
+    syncHeaders(width);
     // Read the real card edge, including Crack's own keyboard inset. Apply
     // only the remaining distance to avoid counting the keyboard twice.
     const gap = bottom - card.getBoundingClientRect().bottom + shift;
@@ -161,7 +292,13 @@
     settleTimer = setTimeout(schedule, 350);
   }
 
-  new MutationObserver(schedule).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
+  new MutationObserver(records => {
+    if (!bars.length || (bars.length === 1 && bars[0].size < 76 &&
+        records.some(record => record.addedNodes.length &&
+          [...record.addedNodes].some(n => n.nodeType === 1 && !n.closest(message) &&
+            (n.matches('header,nav') || n.querySelector('svg,img')))))) checkedLayout = false;
+    schedule();
+  }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
   window.addEventListener('resize', followKeyboard);
   window.addEventListener('scroll', schedule, {passive: true});
   viewport?.addEventListener('resize', followKeyboard);
