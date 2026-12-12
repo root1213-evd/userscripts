@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.1.1
-// @description  키보드 사용 중에는 크랙의 입력창 배치를 따르고, 키보드를 닫으면 아래 여백을 없앱니다.
+// @version      1.2.0
+// @description  키보드를 열면 입력창 밑면을 키보드 상단에, 닫으면 화면 하단에 맞춥니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
 // @grant        none
@@ -22,8 +22,38 @@
   let shift = 0, frame = 0, settleTimer;
   let restingHeight = viewport?.height || innerHeight;
   let layoutWidth = document.documentElement.clientWidth;
-  let waitingForKeyboard = !!document.activeElement?.closest(fields);
+  let viewportSetting;
   let keyboardWasOpen = false;
+
+  // With the default visual-only resize, moving the input out of a clipped
+  // footer can make its bounds look right even though the editor is invisible.
+  function enableKeyboardLayout() {
+    let meta = document.head.querySelector('meta[name="viewport" i]');
+    const created = !meta;
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'viewport';
+    }
+    const original = meta.getAttribute('content');
+    const options = (original || '').split(/[,;]/).map(item => item.trim())
+      .filter(item => item && !/^interactive-widget\s*=/i.test(item));
+    options.push('interactive-widget=resizes-content');
+    const applied = options.join(', ');
+    if (original === applied) return;
+    viewportSetting = {meta, original, applied, created};
+    meta.setAttribute('content', applied);
+    if (created) document.head.append(meta);
+  }
+
+  function restoreViewport() {
+    if (!viewportSetting) return;
+    const {meta, original, applied, created} = viewportSetting;
+    viewportSetting = null;
+    if (meta.getAttribute('content') !== applied) return;
+    if (created) meta.remove();
+    else if (original === null) meta.removeAttribute('content');
+    else meta.setAttribute('content', original);
+  }
 
   function release() {
     correction?.cancel();
@@ -35,6 +65,7 @@
     observer.disconnect();
     release();
     card = layer = null;
+    restoreViewport();
   }
 
   function locate(bottom) {
@@ -63,12 +94,14 @@
   function attach(nextCard) {
     card = layer = nextCard;
     const rect = card.getBoundingClientRect();
-    // Carry compact clipping wrappers along with the input.
+    // Carry the compact footer, including its bottom padding. Moving only
+    // the card inside an overflow-hidden footer can clip it behind the IME.
     for (let p = card.parentElement; p && p !== document.body; p = p.parentElement) {
       const bounds = p.getBoundingClientRect();
-      if (bounds.height > rect.height + 64 || bounds.top < rect.top - 48 || bounds.bottom > rect.bottom + 1) break;
+      if (bounds.height > rect.height + 96 || bounds.top < rect.top - 64 || bounds.bottom > rect.bottom + 64) break;
       layer = p;
     }
+    enableKeyboardLayout();
     observer.observe(card);
     if (layer !== card) observer.observe(layer);
     if (layer.parentElement) observer.observe(layer.parentElement);
@@ -84,22 +117,15 @@
       restingHeight = Math.max(height, innerHeight);
     }
     const focused = !!document.activeElement?.closest(fields);
-    const keyboardVisible = keyboard?.boundingRect?.height > 0 ||
-      innerHeight - height > 100 ||
-      ((focused || waitingForKeyboard || keyboardWasOpen) && restingHeight - height > 100);
-    if (keyboardVisible) {
-      keyboardWasOpen = true;
-      release();
-      return;
-    }
-    if (keyboardWasOpen) {
-      // Android Back usually hides the keyboard without blurring the editor.
-      keyboardWasOpen = false;
-      waitingForKeyboard = false;
-    }
-    if (waitingForKeyboard) return;
-    restingHeight = height;
-    const bottom = height + (viewport?.offsetTop || 0);
+    const keys = keyboard?.boundingRect;
+    const visibleBottom = height + (viewport?.offsetTop || 0);
+    const dockedKeys = keys?.height > 0 && keys.width >= width * 0.9 &&
+      keys.bottom >= visibleBottom - 2;
+    const keyboardVisible = dockedKeys || innerHeight - height > 80 ||
+      ((focused || keyboardWasOpen) && restingHeight - height > 80);
+    if (!focused && !keyboardVisible) restingHeight = height;
+    keyboardWasOpen = keyboardVisible;
+    const bottom = dockedKeys ? Math.min(visibleBottom, keys.top) : visibleBottom;
 
     if (!card?.isConnected || !card.getClientRects().length || !card.querySelector(fields) || !layer?.contains(card)) {
       reset();
@@ -108,10 +134,10 @@
     }
 
     if (!card) return;
-    // Correct only the original footer margin. Large distances belong to the
-    // site's own keyboard or panel animation and must never move the editor.
+    // Read the real card edge, including Crack's own keyboard inset. Apply
+    // only the remaining distance to avoid counting the keyboard twice.
     const gap = bottom - card.getBoundingClientRect().bottom + shift;
-    const next = gap > 0 && gap <= 56 ? Math.round(gap * 2) / 2 : 0;
+    const next = keyboardVisible || (gap > 0 && gap <= 56) ? Math.round(gap * 2) / 2 : 0;
     if (next === shift) return;
     if (!next) return release();
     shift = next;
@@ -141,22 +167,15 @@
   viewport?.addEventListener('resize', followKeyboard);
   viewport?.addEventListener('scroll', followKeyboard);
   keyboard?.addEventListener('geometrychange', followKeyboard);
-  function beginEditing(event) {
+  function onInputTouch(event) {
     if (!event.target.closest?.(fields)) return;
-    waitingForKeyboard = true;
-    release();
+    if (!keyboardWasOpen) restingHeight = Math.max(restingHeight, viewport?.height || innerHeight);
     followKeyboard();
   }
-  document.addEventListener('pointerdown', beginEditing, true);
-  document.addEventListener('focusin', beginEditing, true);
-  document.addEventListener('focusout', () => {
-    waitingForKeyboard = false;
-    followKeyboard();
-  }, true);
-  document.addEventListener('pointercancel', () => {
-    if (!document.activeElement?.closest(fields)) waitingForKeyboard = false;
-    followKeyboard();
-  }, true);
+  document.addEventListener('pointerdown', onInputTouch, true);
+  document.addEventListener('focusin', onInputTouch, true);
+  document.addEventListener('focusout', followKeyboard, true);
+  document.addEventListener('transitionend', schedule, true);
   document.addEventListener('visibilitychange', followKeyboard);
   window.addEventListener('pageshow', followKeyboard);
   mobile.addEventListener('change', followKeyboard);
