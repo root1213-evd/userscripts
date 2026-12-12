@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.2.1
+// @version      1.2.2
 // @description  키보드를 열면 입력창 밑면을 키보드 상단에, 닫으면 화면 하단에 맞춥니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -23,7 +23,8 @@
   let restingHeight = viewport?.height || innerHeight;
   let layoutWidth = document.documentElement.clientWidth;
   let viewportSetting;
-  let keyboardWasOpen = false;
+  let probe, auditTimer;
+  let structureDirty = true;
   let resumeUntil = 0;
   let suspended = false;
 
@@ -67,34 +68,73 @@
     observer.disconnect();
     release();
     card = layer = null;
+    clearTimeout(auditTimer);
+    auditTimer = null;
   }
 
   function reset() {
     detach();
+    probe?.remove();
+    probe = null;
     restoreViewport();
   }
 
-  function locate(bottom) {
+  function locate() {
+    const chatRoute = /\/(?:episodes|chats?)\/[^/]+/.test(location.pathname);
+    const hintPattern = /메[시세]지.{0,10}(보내|입력)|채팅.{0,8}입력|(?:type|send) a message/i;
     for (const field of document.querySelectorAll(fields)) {
-      const hint = ['placeholder', 'aria-label', 'data-placeholder'].map(a => field.getAttribute(a)).join(' ');
-      if (!field.closest('.__chat_input_textarea') && !/메[시세]지.{0,10}(보내|입력)|채팅.{0,8}입력|(?:type|send) a message/i.test(hint)) continue;
-      if (!field.getClientRects().length || field.closest('dialog,[role="dialog"],[aria-modal="true"]')) continue;
+      if (!field.getClientRects().length ||
+          field.closest('dialog,[role="dialog"],[aria-modal="true"],.wrtn-markdown,[data-message-group-id]')) continue;
+      const innerHint = field.querySelector('[data-placeholder]')?.getAttribute('data-placeholder');
+      const hint = ['placeholder', 'aria-label', 'data-placeholder'].map(a => field.getAttribute(a)).concat(innerHint).join(' ');
+      if (!hintPattern.test(hint) && !field.closest('.__chat_input_textarea') &&
+          !(chatRoute && field.matches('.tiptap.ProseMirror'))) continue;
 
-      let fallback = null;
+      // Include the complete send row even when toolbar extensions wrap it
+      // or insert their own rounded buttons beside the editor.
+      const fieldRect = field.getBoundingClientRect();
+      let fallback, rounded, bordered;
       for (let box = field.parentElement; box && box !== document.body; box = box.parentElement) {
+        if (box.matches('main,[role="main"]') || box.querySelector('[data-message-group-id]')) break;
         const rect = box.getBoundingClientRect();
-        if (rect.height > Math.max(250, innerHeight * 0.55)) break;
+        if (rect.height > Math.max(300, fieldRect.height + 210) || rect.top < fieldRect.top - 80) break;
         if (rect.width < document.documentElement.clientWidth * 0.55 || !box.querySelector(controls)) continue;
-        // A keyboard can resize only the visual viewport. The original card
-        // can still be pinned to the layout viewport when we first see it.
-        if (Math.min(Math.abs(bottom - rect.bottom), Math.abs(innerHeight - rect.bottom)) > 96 &&
-            !field.matches(':focus, :focus-within')) continue;
         fallback ??= box;
-        const style = getComputedStyle(box);
-        if (parseFloat(style.borderBottomLeftRadius) > 0 || parseFloat(style.borderBottomRightRadius) > 0) return box;
+        const css = getComputedStyle(box);
+        const round = parseFloat(css.borderBottomLeftRadius) || parseFloat(css.borderBottomRightRadius);
+        if (!round) continue;
+        rounded ??= box;
+        if (parseFloat(css.borderBottomWidth)) bordered ??= box;
+        if (box.querySelector('[data-ctbd-row]')) return box;
       }
-      if (fallback) return fallback;
+      if (fallback) return bordered || rounded || fallback;
     }
+  }
+
+  function viewportBottom() {
+    if (!probe) {
+      probe = document.createElement('i');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = 'all:initial!important;position:fixed!important;bottom:0!important;left:0!important;width:0!important;height:0!important;visibility:hidden!important;pointer-events:none!important';
+      document.documentElement.append(probe);
+    }
+    const layoutBottom = probe.getBoundingClientRect().bottom;
+    const visualBottom = viewport ? viewport.height + viewport.offsetTop : layoutBottom;
+    const width = document.documentElement.clientWidth;
+    if (Math.abs(width - layoutWidth) > 4) {
+      layoutWidth = width;
+      restingHeight = layoutBottom;
+    }
+    restingHeight = Math.max(restingHeight, layoutBottom);
+    const keys = keyboard?.boundingRect;
+    if (keyboard?.overlaysContent && keys?.height > 0 && keys.width >= width * .9 &&
+        keys.bottom >= Math.min(layoutBottom, visualBottom) - 2)
+      return Math.min(layoutBottom, visualBottom, keys.top);
+    // Under resizes-content the browser's fixed bottom already follows the
+    // IME, including its accessory row. Ignore stale visual-only insets on
+    // return. If only the visual viewport shrinks, use its visible bottom.
+    if (restingHeight - layoutBottom > 80 && layoutBottom - visualBottom <= 80) return layoutBottom;
+    return Math.min(layoutBottom, visualBottom);
   }
 
   function attach(nextCard) {
@@ -119,40 +159,31 @@
     if (!mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
     const resuming = performance.now() < resumeUntil;
     if (resuming) schedule();
-    const height = viewport?.height || innerHeight;
-    const width = document.documentElement.clientWidth;
-    if (Math.abs(width - layoutWidth) > 4) {
-      layoutWidth = width;
-      restingHeight = Math.max(height, innerHeight);
+    if (structureDirty || !card?.isConnected || !card.getClientRects().length || !layer?.contains(card)) {
+      structureDirty = false;
+      const candidate = locate();
+      if (!candidate) {
+        if (!resuming) reset();
+        return;
+      }
+      if (candidate !== card || !layer?.contains(candidate)) {
+        detach();
+        attach(candidate);
+      }
     }
-    const focused = !!document.activeElement?.closest(fields);
-    const keys = keyboard?.boundingRect;
-    const visibleBottom = height + (viewport?.offsetTop || 0);
-    const dockedKeys = keys?.height > 0 && keys.width >= width * 0.9 &&
-      keys.bottom >= visibleBottom - 2;
-    const viewportShrank = innerHeight - height > 80 ||
-      ((focused || keyboardWasOpen || resuming) && restingHeight - height > 80);
-    const keyboardVisible = dockedKeys || viewportShrank;
-    if (!focused && !keyboardVisible) restingHeight = height;
-    keyboardWasOpen = keyboardVisible;
-    // Edge may restore a keyboard rectangle from the previous foreground
-    // session after it has already resized the visible page for the IME.
-    const useOverlay = dockedKeys && (keyboard.overlaysContent || !viewportShrank);
-    const bottom = useOverlay ? Math.min(visibleBottom, keys.top) : visibleBottom;
-
-    if (!card?.isConnected || !card.getClientRects().length || !card.querySelector(fields) || !layer?.contains(card)) {
-      detach();
-      const candidate = locate(bottom);
-      if (candidate) attach(candidate);
-      else if (!resuming) restoreViewport();
-    }
-
-    if (!card) return;
-    // Read the real card edge, including Crack's own keyboard inset. Apply
-    // only the remaining distance to avoid counting the keyboard twice.
-    const gap = bottom - card.getBoundingClientRect().bottom + shift;
-    const editorFocused = focused && card.contains(document.activeElement);
-    const next = keyboardVisible || editorFocused || (gap > 0 && gap <= 56) ? Math.round(gap * 2) / 2 : 0;
+    // CSS transforms, browser chrome and extension toolbars can move the
+    // footer without a resize or DOM mutation. Keep checking its measured
+    // edge for as long as this chat is visible, including after focus loss.
+    if (!auditTimer) auditTimer = setTimeout(() => {
+      auditTimer = null;
+      schedule();
+    }, 200);
+    const error = viewportBottom() - card.getBoundingClientRect().bottom;
+    if (Math.abs(error) < 0.5) return;
+    const bounds = layer.getBoundingClientRect();
+    const scale = layer.offsetHeight && bounds.height / layer.offsetHeight || 1;
+    const limit = Math.max(innerHeight, restingHeight);
+    const next = Math.max(-limit, Math.min(limit, Math.round((shift + error / scale) * 2) / 2));
     if (next === shift) return;
     if (!next) return release();
     shift = next;
@@ -198,7 +229,12 @@
     settleTimer = setTimeout(schedule, 350);
   }
 
-  new MutationObserver(schedule).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
+  new MutationObserver(records => {
+    // Re-select the actual bordered card if React replaces the editor or
+    // an extension adds the second toolbar row after resuming.
+    if (!card || records.some(r => card.contains(r.target) || r.target === card.parentElement)) structureDirty = true;
+    schedule();
+  }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
   window.addEventListener('resize', followKeyboard);
   window.addEventListener('scroll', schedule, {passive: true});
   viewport?.addEventListener('resize', followKeyboard);
@@ -206,7 +242,7 @@
   keyboard?.addEventListener('geometrychange', followKeyboard);
   function onInputTouch(event) {
     if (!event.target.closest?.(fields)) return;
-    if (!keyboardWasOpen) restingHeight = Math.max(restingHeight, viewport?.height || innerHeight);
+    structureDirty = true;
     followKeyboard();
   }
   document.addEventListener('pointerdown', onInputTouch, true);
