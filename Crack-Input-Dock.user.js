@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.1.0
-// @description  키보드를 열고 닫을 때 둥근 채팅 입력창을 보이는 화면 하단에 맞춥니다.
+// @version      1.1.1
+// @description  키보드 사용 중에는 크랙의 입력창 배치를 따르고, 키보드를 닫으면 아래 여백을 없앱니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
 // @grant        none
@@ -19,13 +19,22 @@
   const keyboard = navigator.virtualKeyboard;
   const observer = new ResizeObserver(schedule);
   let card, layer, correction;
-  let shift = 0, frame = 0, settleUntil = 0;
+  let shift = 0, frame = 0, settleTimer;
+  let restingHeight = viewport?.height || innerHeight;
+  let layoutWidth = document.documentElement.clientWidth;
+  let waitingForKeyboard = !!document.activeElement?.closest(fields);
+  let keyboardWasOpen = false;
+
+  function release() {
+    correction?.cancel();
+    correction = null;
+    shift = 0;
+  }
 
   function reset() {
     observer.disconnect();
-    correction?.cancel();
-    correction = card = layer = null;
-    shift = 0;
+    release();
+    card = layer = null;
   }
 
   function locate(bottom) {
@@ -68,10 +77,29 @@
   function update() {
     frame = 0;
     if (document.hidden || !mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
-    let bottom = viewport ? viewport.offsetTop + viewport.height : innerHeight;
-    const keys = keyboard?.boundingRect;
-    if (keyboard?.overlaysContent && keys?.height > 0 && keys.bottom >= bottom - 1 &&
-        keys.width >= document.documentElement.clientWidth * 0.9) bottom = Math.min(bottom, keys.top);
+    const height = viewport?.height || innerHeight;
+    const width = document.documentElement.clientWidth;
+    if (Math.abs(width - layoutWidth) > 4) {
+      layoutWidth = width;
+      restingHeight = Math.max(height, innerHeight);
+    }
+    const focused = !!document.activeElement?.closest(fields);
+    const keyboardVisible = keyboard?.boundingRect?.height > 0 ||
+      innerHeight - height > 100 ||
+      ((focused || waitingForKeyboard || keyboardWasOpen) && restingHeight - height > 100);
+    if (keyboardVisible) {
+      keyboardWasOpen = true;
+      release();
+      return;
+    }
+    if (keyboardWasOpen) {
+      // Android Back usually hides the keyboard without blurring the editor.
+      keyboardWasOpen = false;
+      waitingForKeyboard = false;
+    }
+    if (waitingForKeyboard) return;
+    restingHeight = height;
+    const bottom = height + (viewport?.offsetTop || 0);
 
     if (!card?.isConnected || !card.getClientRects().length || !card.querySelector(fields) || !layer?.contains(card)) {
       reset();
@@ -79,27 +107,21 @@
       if (candidate) attach(candidate);
     }
 
-    if (card) {
-      const gap = bottom - card.getBoundingClientRect().bottom;
-      if (Math.abs(gap) >= 0.5) {
-        shift = Math.round((shift + gap) * 2) / 2;
-        // Add to the site's movement rather than replacing its keyboard transform.
-        // Leave the width, corner radius and original DOM untouched.
-        if (shift === 0) {
-          correction?.cancel();
-          correction = null;
-        } else {
-          const pose = {translate: '0px ' + shift + 'px'};
-          if (correction) correction.effect.setKeyframes([pose, pose]);
-          else {
-            correction = layer.animate([pose, pose], {duration: 1, fill: 'both', composite: 'add'});
-            correction.pause();
-            correction.currentTime = 0;
-          }
-        }
-      }
+    if (!card) return;
+    // Correct only the original footer margin. Large distances belong to the
+    // site's own keyboard or panel animation and must never move the editor.
+    const gap = bottom - card.getBoundingClientRect().bottom + shift;
+    const next = gap > 0 && gap <= 56 ? Math.round(gap * 2) / 2 : 0;
+    if (next === shift) return;
+    if (!next) return release();
+    shift = next;
+    const pose = {translate: '0px ' + shift + 'px'};
+    if (correction) correction.effect.setKeyframes([pose, pose]);
+    else {
+      correction = layer.animate([pose, pose], {duration: 1, fill: 'both', composite: 'add'});
+      correction.pause();
+      correction.currentTime = 0;
     }
-    if (performance.now() < settleUntil) schedule();
   }
 
   function schedule() {
@@ -108,8 +130,9 @@
 
   function followKeyboard() {
     // Edge may finish laying out its bottom bar after the last viewport event.
-    settleUntil = performance.now() + 800;
     schedule();
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(schedule, 350);
   }
 
   new MutationObserver(schedule).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
@@ -118,8 +141,22 @@
   viewport?.addEventListener('resize', followKeyboard);
   viewport?.addEventListener('scroll', followKeyboard);
   keyboard?.addEventListener('geometrychange', followKeyboard);
-  document.addEventListener('focusin', followKeyboard);
-  document.addEventListener('focusout', followKeyboard);
+  function beginEditing(event) {
+    if (!event.target.closest?.(fields)) return;
+    waitingForKeyboard = true;
+    release();
+    followKeyboard();
+  }
+  document.addEventListener('pointerdown', beginEditing, true);
+  document.addEventListener('focusin', beginEditing, true);
+  document.addEventListener('focusout', () => {
+    waitingForKeyboard = false;
+    followKeyboard();
+  }, true);
+  document.addEventListener('pointercancel', () => {
+    if (!document.activeElement?.closest(fields)) waitingForKeyboard = false;
+    followKeyboard();
+  }, true);
   document.addEventListener('visibilitychange', followKeyboard);
   window.addEventListener('pageshow', followKeyboard);
   mobile.addEventListener('change', followKeyboard);
