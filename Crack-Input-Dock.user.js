@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.5
+// @version      1.4.6
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -18,7 +18,7 @@
   const viewport = window.visualViewport;
   const keyboard = navigator.virtualKeyboard;
   const observer = new ResizeObserver(schedule);
-  let card, editor, layer, correction;
+  let card, editor, layer, correction, tappedCard;
   let shift = 0, frame = 0, settleTimer;
   let restingHeight = viewport?.height || innerHeight;
   let layoutWidth = document.documentElement.clientWidth;
@@ -67,7 +67,7 @@
   function detach() {
     observer.disconnect();
     release();
-    card = editor = layer = null;
+    card = editor = layer = tappedCard = null;
     clearTimeout(auditTimer);
     auditTimer = null;
   }
@@ -88,7 +88,7 @@
     return r.height > 0 && r.left < width && r.right > 0;
   }
 
-  function locate() {
+  function locate(target) {
     const chatRoute = /\/(?:episodes|chats?)\/[^/]+|^\/u\/[^/]+\/c\/[^/]+/.test(location.pathname);
     const hintPattern = /메[시세]지.{0,10}(보내|입력)|채팅.{0,8}입력|(?:type|send) a message/i;
     for (const field of document.querySelectorAll(fields)) {
@@ -107,16 +107,17 @@
         if (box.matches('main,[role="main"]') || box.querySelector('[data-message-group-id]')) break;
         const rect = box.getBoundingClientRect();
         if (rect.height > Math.max(300, fieldRect.height + 210) || rect.top < fieldRect.top - 80) break;
-        if (rect.width < document.documentElement.clientWidth * 0.55 || !box.querySelector(controls)) continue;
+        if (rect.bottom <= 0 || rect.width < document.documentElement.clientWidth * 0.55 || !box.querySelector(controls)) continue;
         fallback ??= box;
         const css = getComputedStyle(box);
         const round = parseFloat(css.borderBottomLeftRadius) || parseFloat(css.borderBottomRightRadius);
         if (!round) continue;
         rounded ??= box;
         if (parseFloat(css.borderBottomWidth)) bordered ??= box;
-        if (box.querySelector('[data-ctbd-row]')) return {box, field};
+        if (box.querySelector('[data-ctbd-row]') && (!target || box.contains(target))) return {box, field};
       }
-      if (fallback) return {box: bordered || rounded || fallback, field};
+      const box = bordered || rounded || fallback;
+      if (box && (!target || box.contains(target))) return {box, field};
     }
   }
 
@@ -199,7 +200,7 @@
 
   // Pick single rows first. A compact wrapper containing both rows must
   // never become the tap target or slide along with the title.
-  function topRows(width) {
+  function topRows(width, visibleOnly = false) {
     const candidates = new Map();
     const logos = new Set();
     const roots = 'header, [role="banner"], nav, .sticky, .fixed';
@@ -211,7 +212,7 @@
         inspected.add(el);
         const r = el.getBoundingClientRect();
         if (r.height > 84) break;
-        if (r.width < width * .8 || r.left > width * .2 || r.right < width * .8 || r.height < 30 || r.top < -160 || r.top > 100 ||
+        if (r.width < width * .8 || r.left > width * .2 || r.right < width * .8 || r.height < 30 || r.top < -160 || r.top > 140 ||
             el.contains(card) || el.querySelector('[data-message-group-id], .wrtn-markdown')) continue;
         const graphics = [...el.querySelectorAll(icons)].map(icon => icon.getBoundingClientRect())
           .filter(box => box.width > 4 && box.width < width * .45 && box.height > 4);
@@ -226,7 +227,7 @@
           candidates.set(el, r);
       }
     }
-    const bottom = Math.min(152, card.getBoundingClientRect().top);
+    const bottom = Math.min(184, card.getBoundingClientRect().top);
     for (let y = 12; y < bottom; y += 16) inspect(document.elementFromPoint(width / 2, y));
     function findPair() {
       const nodes = [...candidates.keys()];
@@ -234,22 +235,32 @@
         el.contains(child) && candidates.get(child).height < candidates.get(el).height * .65));
       const rows = single.filter(el => !single.some(parent => parent !== el && parent.contains(el)))
         .sort((a, b) => candidates.get(a).top - candidates.get(b).top);
-      for (const first of rows) {
+      // Prefer the live header over a cached room translated above it.
+      const byTop = [...rows].sort((a, b) => Math.abs(candidates.get(a).top) - Math.abs(candidates.get(b).top));
+      for (const first of byTop) {
         const r = candidates.get(first);
         if (!logos.has(first) || r.top > 20) continue;
-        const next = rows.find(el => el !== first && Math.abs(candidates.get(el).top - r.bottom) < 12);
+        const next = rows.find(el => {
+          if (el === first) return false;
+          const gap = candidates.get(el).top - r.bottom;
+          if (gap < -12) return false;
+          if (gap < 12) return true;
+          // Allow extra header padding without selecting an unrelated content row.
+          const shared = first.parentElement.contains(el) && first.parentElement.getBoundingClientRect().height <= 200;
+          return shared || (gap <= 48 && (el.closest(roots) || logos.has(el)));
+        });
         if (next) return [first, next];
       }
     }
     const pair = findPair();
-    if (pair) return pair;
+    if (pair || visibleOnly) return pair;
     // The welcome panel may cover the centre. A wrapper and its child
     // count as two candidates but still represent just one row.
     for (const x of [width * .09, width * .91])
       for (let y = 12; y < bottom; y += 20) inspect(document.elementFromPoint(x, y));
     for (const root of document.querySelectorAll(roots)) {
       const r = root.getBoundingClientRect();
-      if (r.height < 30 || r.height > 170 || r.top < -160 || r.top > 100 || root.closest(excluded)) continue;
+      if (r.height < 30 || r.height > 200 || r.top < -160 || r.top > 140 || root.closest(excluded)) continue;
       inspect(root);
       for (const child of root.children) inspect(child);
       for (const icon of root.querySelectorAll(icons)) inspect(icon);
@@ -283,10 +294,24 @@
     title.style.setProperty('--crack-dock-title-offset', titleOffset + 'px');
   }
 
-  function syncHeaders(width) {
-    if (headerWidth === width && sheet?.isConnected && inView(logo, width) && inView(title, width) &&
-        logo.hasAttribute(barMark) && title.hasAttribute(barMark) &&
-        (!shell || shell.contains(logo) && shell.contains(title))) return alignTitle();
+  function currentBars(width, verify) {
+    if (headerWidth !== width || !sheet?.isConnected || !inView(logo, width) || !inView(title, width) ||
+        !logo.hasAttribute(barMark) || !title.hasAttribute(barMark) ||
+        (shell && (!shell.contains(logo) || !shell.contains(title) || !shell.hasAttribute(barMark)))) return false;
+    const a = logo.getBoundingClientRect(), b = title.getBoundingClientRect();
+    // A closed title may slide one row above its anchor, even during a reversal.
+    if (a.bottom <= 0 || a.top > 32 || a.width < width * .8 || b.width < width * .8 ||
+        b.bottom < a.bottom - 12 || b.top > a.bottom + 96) return false;
+    if (verify) {
+      // React may retain both sets of nodes with identical layout boxes.
+      const live = topRows(width, true);
+      if (live && (live[0] !== logo || (live[1] !== title && shell?.contains(live[1])))) return false;
+    }
+    return true;
+  }
+
+  function syncHeaders(width, verify = false) {
+    if (currentBars(width, verify)) return alignTitle();
     detachBars();
     headerWidth = width;
     const pair = topRows(width);
@@ -307,7 +332,8 @@
     const titleRule = '[' + barMark + '^="title"]';
     const closed = '[' + barMark + '="title-closed"]';
     if (shell) {
-      const h = shell.getBoundingClientRect().height;
+      const gap = Math.max(0, titleRect.top - logoRect.bottom);
+      const h = Math.max(logoRect.height + height, shell.getBoundingClientRect().height - gap);
       css += anchorRule(shell, 'shell', false, revealOffset) +
         '[' + barMark + '^="shell"]{box-sizing:border-box!important;min-height:0!important;max-height:none!important;' +
         'height:' + h + 'px!important;transition:height ' + motion + '!important}' +
@@ -338,15 +364,18 @@
 
   function composerTap(event) {
     const el = event.target;
-    if (el?.nodeType !== 1 || suspended || document.hidden || !mobile.matches ||
-        (viewport && Math.abs(viewport.scale - 1) > 0.01) || el.closest(excluded)) return false;
+    if (el?.nodeType !== 1 || suspended || document.hidden || !mobile.matches || el.closest(excluded)) return false;
 
     // A tap can arrive between pageshow / a React replacement and the next frame.
-    const cached = !structureDirty && headerRoom === roomKey() && card?.isConnected &&
-      editor?.isConnected && card.contains(editor) &&
-      (card.contains(el) || inView(card, document.documentElement.clientWidth));
-    const {box, field} = cached ? {box: card, field: editor} : locate() || {};
-    if (!box?.contains(el)) return false;
+    const cached = !structureDirty && headerRoom === roomKey() && card?.contains(el) && card.contains(editor);
+    const {box, field} = cached ? {box: card, field: editor} : locate(el) || {};
+    if (!box) return false;
+    // An outgoing room may still have a second, connected editor.
+    if (box !== card) {
+      tappedCard = box;
+      structureDirty = true;
+      schedule();
+    }
     const rect = box.getBoundingClientRect();
     const x = event.clientX, y = event.clientY;
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
@@ -446,6 +475,7 @@
       // Some browsers skip click entirely after a canceled touchend.
       gapTimer = setTimeout(() => { gapTarget = null; }, 600);
     }
+    if (card?.isConnected) syncHeaders(document.documentElement.clientWidth, true);
     titleOpen = !titleOpen;
     applyTitleState();
     if (!title?.isConnected) schedule();
@@ -454,14 +484,16 @@
   function update() {
     frame = 0;
     if (document.hidden || suspended) return;
-    if (!mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
+    if (!mobile.matches) return reset();
     enterRoom();
     const resuming = performance.now() < resumeUntil;
     if (resuming) schedule();
-    if (structureDirty || !inView(card, document.documentElement.clientWidth) ||
+    if (structureDirty || !inView(card, document.documentElement.clientWidth) || card.getBoundingClientRect().bottom <= 0 ||
         !editor?.isConnected || !card.contains(editor) || !layer?.contains(card)) {
       structureDirty = false;
-      const {box: candidate, field} = locate() || {};
+      const preferred = tappedCard || (card?.contains(document.activeElement) ? card : null);
+      const {box: candidate, field} = (preferred && locate(preferred)) || locate() || {};
+      tappedCard = null;
       if (!candidate) {
         if (!resuming) reset();
         return;
