@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.1
+// @version      1.4.2
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -160,8 +160,11 @@
   const excluded = '[data-message-group-id], .wrtn-markdown, aside, dialog, [role="dialog"], [role="menu"], [aria-modal="true"], [popover], #igx-live-popup, #igx-live-settings';
   let headerRoom, headerWidth, logo, title, shell, sheet, press;
   let titleOpen = false;
+  let titleOffset = 0;
 
   function detachBars() {
+    title?.style.removeProperty('--crack-dock-title-offset');
+    titleOffset = 0;
     for (const node of [logo, title, shell]) node?.removeAttribute(barMark);
     sheet?.remove();
     logo = title = shell = sheet = null;
@@ -222,11 +225,28 @@
       'translate:none!important;margin-top:0!important;opacity:1!important;visibility:visible!important}';
   }
 
+  function alignTitle() {
+    if (!title || !logo) return;
+    const rect = title.getBoundingClientRect();
+    const logoRect = logo.getBoundingClientRect();
+    if (!rect.height || !logoRect.height) return;
+    const style = getComputedStyle(title);
+    const scale = rect.height / (parseFloat(style.height) || rect.height);
+    // Compare the two borders in the same viewport coordinates. Sticky top
+    // is local to the scroll container, which can already start below the logo.
+    // Subtract the slide in progress so alignment never cancels the animation.
+    const slide = style.transform === 'none' ? 0 : new DOMMatrixReadOnly(style.transform).m42;
+    const delta = (logoRect.bottom - rect.top) / scale + slide;
+    if (Math.abs(delta * scale) < 0.25) return;
+    titleOffset += delta;
+    title.style.setProperty('--crack-dock-title-offset', titleOffset + 'px');
+  }
+
   function syncHeaders(width) {
     if (headerRoom !== location.pathname) clearHeaders();
     headerRoom = location.pathname;
     if (headerWidth === width && logo?.isConnected && title?.isConnected &&
-        (!shell || shell.contains(logo) && shell.contains(title))) return;
+        (!shell || shell.contains(logo) && shell.contains(title))) return alignTitle();
     detachBars();
     headerWidth = width;
     const pair = topRows(width);
@@ -255,8 +275,9 @@
     }
     css += titleRule + '{box-sizing:border-box!important;height:' + height + 'px!important;min-height:' + height +
       'px!important;flex-shrink:0!important;clip-path:inset(0 -100vmax -100vmax)!important;' +
-      'transition:translate ' + motion + ',clip-path ' + motion + ',margin-bottom ' + motion + ',visibility 0s!important}' +
-      closed + '{translate:0 -100%!important;clip-path:inset(100% -100vmax 0)!important;' +
+      'translate:0 var(--crack-dock-title-offset,0px)!important;transform:translateY(0)!important;' +
+      'transition:transform ' + motion + ',clip-path ' + motion + ',margin-bottom ' + motion + ',visibility 0s!important}' +
+      closed + '{transform:translateY(-100%)!important;clip-path:inset(100% -100vmax 0)!important;' +
       'pointer-events:none!important;visibility:hidden!important;' +
       'transition-delay:0s,0s,0s,220ms!important;' +
       (inFlow ? 'margin-bottom:-' + height + 'px!important;' : '') + '}' +
@@ -272,6 +293,7 @@
     const state = titleOpen ? '-open' : '-closed';
     title?.setAttribute(barMark, 'title' + state);
     shell?.setAttribute(barMark, 'shell' + state);
+    alignTitle();
   }
 
   function composerTap(event) {
