@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.6
+// @version      1.4.7
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -108,12 +108,12 @@
         const rect = box.getBoundingClientRect();
         if (rect.height > Math.max(300, fieldRect.height + 210) || rect.top < fieldRect.top - 80) break;
         if (rect.bottom <= 0 || rect.width < document.documentElement.clientWidth * 0.55 || !box.querySelector(controls)) continue;
-        fallback ??= box;
+        fallback = fallback ?? box;
         const css = getComputedStyle(box);
         const round = parseFloat(css.borderBottomLeftRadius) || parseFloat(css.borderBottomRightRadius);
         if (!round) continue;
-        rounded ??= box;
-        if (parseFloat(css.borderBottomWidth)) bordered ??= box;
+        rounded = rounded ?? box;
+        if (parseFloat(css.borderBottomWidth)) bordered = bordered ?? box;
         if (box.querySelector('[data-ctbd-row]') && (!target || box.contains(target))) return {box, field};
       }
       const box = bordered || rounded || fallback;
@@ -171,8 +171,10 @@
   let headerRoom, headerWidth, logo, title, shell, sheet, press;
   let titleOpen = false;
   let titleOffset = 0;
+  let frameTimer, slideTimer;
 
   function detachBars() {
+    clearTimeout(slideTimer);
     title?.style.removeProperty('--crack-dock-title-offset');
     titleOffset = 0;
     for (const node of [logo, title, shell]) node?.removeAttribute(barMark);
@@ -347,6 +349,7 @@
       'pointer-events:none!important;visibility:hidden!important;' +
       'transition-delay:0s,0s,0s,220ms!important;' +
       (inFlow ? 'margin-bottom:-' + height + 'px!important;' : '') + '}' +
+      '[data-crack-dock-snap][' + barMark + ']{transition:none!important}' +
       '@media(prefers-reduced-motion:reduce){' + titleRule + ',[' + barMark + '^="shell"]{transition:none!important}}';
     sheet = document.createElement('style');
     sheet.textContent = css;
@@ -355,7 +358,27 @@
     applyTitleState();
   }
 
+  // If the transition clock stalls, finish only the last requested state.
+  function finishSlide() {
+    if (suspended || document.hidden || !title?.isConnected || !logo?.isConnected) return;
+    const r = title.getBoundingClientRect();
+    const style = getComputedStyle(title);
+    const visible = style.visibility === 'visible';
+    const edge = titleOpen ? r.top : r.bottom;
+    if (visible === titleOpen && Math.abs(edge - logo.getBoundingClientRect().bottom) < 1) return;
+    const nodes = [title, shell].filter(Boolean);
+    for (const node of nodes) node.setAttribute('data-crack-dock-snap', '');
+    try {
+      alignTitle();
+      title.getBoundingClientRect();
+    } finally {
+      for (const node of nodes) node.removeAttribute('data-crack-dock-snap');
+    }
+  }
+
   function applyTitleState() {
+    clearTimeout(slideTimer);
+    if (title) slideTimer = setTimeout(finishSlide, 360);
     const state = titleOpen ? '-open' : '-closed';
     title?.setAttribute(barMark, 'title' + state);
     shell?.setAttribute(barMark, 'shell' + state);
@@ -391,6 +414,8 @@
     let left = false, right = false, rowTop = rect.bottom;
     for (const node of box.querySelectorAll(actions + ', .cursor-pointer')) {
       if (node.contains(field) || field.contains(node)) continue;
+      // A nested image can have a larger layout box than its clipped button.
+      if (node.matches('svg,img') && node.closest(controls)) continue;
       const b = node.getBoundingClientRect();
       if (!b.width || !b.height || b.top >= rect.bottom || b.bottom <= rect.top) continue;
       // Cursor styling is also used on wide layout wrappers and empty spacers.
@@ -482,6 +507,7 @@
   }, {capture: true, passive: true});
 
   function update() {
+    clearTimeout(frameTimer);
     frame = 0;
     if (document.hidden || suspended) return;
     if (!mobile.matches) return reset();
@@ -532,7 +558,13 @@
   }
 
   function schedule() {
-    if (!frame && !document.hidden && !suspended) frame = requestAnimationFrame(update);
+    if (frame || document.hidden || suspended) return;
+    frame = requestAnimationFrame(update);
+    // A foreground tab can retain an undelivered frame after a page restore.
+    frameTimer = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      update();
+    }, 250);
   }
 
   function suspendDock() {
@@ -540,6 +572,8 @@
     suspended = true;
     press = gapTarget = null;
     clearTimeout(settleTimer);
+    clearTimeout(frameTimer);
+    clearTimeout(slideTimer);
     cancelAnimationFrame(frame);
     frame = 0;
     resumeUntil = 0;
@@ -552,6 +586,9 @@
     // Re-read the native footer without our old translation, even if the
     // page was restored from the back-forward cache with the editor focused.
     detach();
+    clearTimeout(frameTimer);
+    clearTimeout(slideTimer);
+    if (title) slideTimer = setTimeout(finishSlide, 360);
     cancelAnimationFrame(frame);
     frame = 0;
     resumeUntil = performance.now() + 1200;
