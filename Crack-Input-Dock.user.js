@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.2
+// @version      1.4.3
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -18,7 +18,7 @@
   const viewport = window.visualViewport;
   const keyboard = navigator.virtualKeyboard;
   const observer = new ResizeObserver(schedule);
-  let card, layer, correction;
+  let card, editor, layer, correction;
   let shift = 0, frame = 0, settleTimer;
   let restingHeight = viewport?.height || innerHeight;
   let layoutWidth = document.documentElement.clientWidth;
@@ -67,7 +67,7 @@
   function detach() {
     observer.disconnect();
     release();
-    card = layer = null;
+    card = editor = layer = null;
     clearTimeout(auditTimer);
     auditTimer = null;
   }
@@ -106,9 +106,9 @@
         if (!round) continue;
         rounded ??= box;
         if (parseFloat(css.borderBottomWidth)) bordered ??= box;
-        if (box.querySelector('[data-ctbd-row]')) return box;
+        if (box.querySelector('[data-ctbd-row]')) return {box, field};
       }
-      if (fallback) return bordered || rounded || fallback;
+      if (fallback) return {box: bordered || rounded || fallback, field};
     }
   }
 
@@ -155,7 +155,8 @@
   }
 
   const barMark = 'data-crack-dock-bar';
-  const actions = 'button, a, select, label, [role="button"], [role="link"], [aria-haspopup], input:not([type="text"]), .cursor-pointer';
+  const actions = 'button, a, select, label, [role="button"], [role="link"], [aria-haspopup], ' +
+    'input:not([type="text"]), [role="switch"], [role="checkbox"], [role="menuitem"], [onclick], svg, img';
   const icons = 'button, [role="button"], a, svg, img';
   const excluded = '[data-message-group-id], .wrtn-markdown, aside, dialog, [role="dialog"], [role="menu"], [aria-modal="true"], [popover], #igx-live-popup, #igx-live-settings';
   let headerRoom, headerWidth, logo, title, shell, sheet, press;
@@ -298,47 +299,75 @@
 
   function composerTap(event) {
     const el = event.target;
-    if (!card?.contains(el) || el.nodeType !== 1 || el.closest(excluded)) return false;
-    if (el.closest(fields)) return true;
-    const control = el.closest(actions + ',svg,img');
-    if (control && control !== card && card.contains(control)) return false;
-    const rect = card.getBoundingClientRect();
+    if (el?.nodeType !== 1 || suspended || document.hidden || !mobile.matches ||
+        (viewport && Math.abs(viewport.scale - 1) > 0.01) || el.closest(excluded)) return false;
+
+    // A tap can arrive between pageshow / a React replacement and the next frame.
+    const {box, field} = card?.isConnected && editor?.isConnected && card.contains(editor) &&
+      !structureDirty ? {box: card, field: editor} : locate() || {};
+    if (!box?.contains(el)) return false;
+    const rect = box.getBoundingClientRect();
     const x = event.clientX, y = event.clientY;
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
-    const middle = (rect.left + rect.right) / 2;
-    const buttons = [...card.querySelectorAll(actions + ',svg,img')].map(node => node.getBoundingClientRect())
-      .filter(b => b.width > 0 && b.height > 0 && b.width < rect.width * .55 &&
-        b.bottom <= rect.bottom + 1 && b.top >= rect.top);
-    if (!buttons.length) return false;
-    const toolbarTop = Math.min(...buttons.map(b => b.top));
-    if (y < toolbarTop) return true;
-    const band = buttons.filter(b => y >= b.top && y <= b.bottom);
-    const leftEdge = Math.max(...band.filter(b => b.right <= middle).map(b => b.right));
-    const rightEdge = Math.min(...band.filter(b => b.right > middle).map(b => b.left));
-    return Number.isFinite(leftEdge) && Number.isFinite(rightEdge) && x > leftEdge && x < rightEdge;
+
+    // A clickable wrapper around the editor is still part of the input.
+    const action = el.closest(actions);
+    if (action && box.contains(action) && !action.contains(field)) return false;
+    if (field.contains(el)) return true;
+
+    const input = field.getBoundingClientRect();
+    // Use the whole lower row, including padding. The small dots and the
+    // larger model picker need not intersect the same horizontal scan line.
+    let left = false, right = false, rowTop = rect.bottom;
+    for (const node of box.querySelectorAll(actions + ', .cursor-pointer')) {
+      if (node.contains(field) || field.contains(node)) continue;
+      const b = node.getBoundingClientRect();
+      if (!b.width || !b.height || b.top >= rect.bottom || b.bottom <= rect.top) continue;
+      // Cursor styling is also used on wide layout wrappers and empty spacers.
+      if (!node.matches(actions) && (b.width >= rect.width * .55 ||
+          !(node.textContent.trim() || node.querySelector('svg,img') || node.hasAttribute('aria-label')))) continue;
+      // Even a disabled control with pointer-events:none must not toggle the title.
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return false;
+      if (b.bottom <= input.top) {
+        if (y <= b.bottom) return false; // status/extension strip above the editor
+        continue;
+      }
+      if (b.bottom <= input.bottom || b.width >= rect.width * .55) continue;
+      rowTop = Math.min(rowTop, b.top);
+      if (b.right <= x) left = true;
+      if (b.left >= x) right = true;
+    }
+    return y <= input.bottom || y < rowTop || (left && right);
   }
 
-  document.addEventListener('pointerdown', event => {
-    press = event.isPrimary && event.button === 0 && composerTap(event)
-      ? {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp} : null;
-  }, true);
+  window.addEventListener('pointerdown', event => {
+    press = null;
+    if (!event.isPrimary || event.button !== 0 || !composerTap(event)) return;
+    if (headerRoom !== location.pathname) {
+      clearHeaders();
+      headerRoom = location.pathname;
+    }
+    press = {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
+      tolerance: event.pointerType === 'touch' ? 12 : 8};
+  }, {capture: true, passive: true});
   function moved(event) {
-    return Math.hypot(event.clientX - press.x, event.clientY - press.y) > 8;
+    return Math.hypot(event.clientX - press.x, event.clientY - press.y) > press.tolerance;
   }
-  document.addEventListener('pointermove', event => {
+  window.addEventListener('pointermove', event => {
     if (press && press.id === event.pointerId && moved(event)) press = null;
   }, {capture: true, passive: true});
-  document.addEventListener('pointercancel', () => { press = null; }, true);
-  document.addEventListener('pointerup', event => {
-    // Focusing the editor can move it as the keyboard opens. Hit-test at
-    // pointerdown and let the original focus, caret and click handlers run.
-    if (press && press.id === event.pointerId && !moved(event) && event.timeStamp - press.time < 450) {
-      titleOpen = !titleOpen;
-      applyTitleState();
-      if (!title) schedule();
-    }
+  window.addEventListener('pointercancel', () => { press = null; }, true);
+  window.addEventListener('pointerup', event => {
+    // Validate only the initial hit. Opening the keyboard can move the
+    // composer before release. Keep focus, selection and clicks native.
+    if (!press || press.id !== event.pointerId) return;
+    const tap = !moved(event) && event.timeStamp - press.time < 450 && headerRoom === location.pathname;
     press = null;
-  }, true);
+    if (!tap) return;
+    titleOpen = !titleOpen;
+    applyTitleState();
+    if (!title?.isConnected) schedule();
+  }, {capture: true, passive: true});
 
   function update() {
     frame = 0;
@@ -348,7 +377,7 @@
     if (resuming) schedule();
     if (structureDirty || !card?.isConnected || !card.getClientRects().length || !layer?.contains(card)) {
       structureDirty = false;
-      const candidate = locate();
+      const {box: candidate, field} = locate() || {};
       if (!candidate) {
         if (!resuming) reset();
         return;
@@ -357,6 +386,7 @@
         detach();
         attach(candidate);
       }
+      editor = field;
     }
     syncHeaders(document.documentElement.clientWidth);
     // CSS transforms, browser chrome and extension toolbars can move the
