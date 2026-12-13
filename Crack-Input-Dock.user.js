@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.4
+// @version      1.4.5
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -80,11 +80,19 @@
     restoreViewport();
   }
 
+  // A previous room can remain mounted behind the new one.
+  const inactive = '[hidden], [inert], [aria-hidden="true"]';
+  function inView(node, width) {
+    if (!node?.isConnected || node.closest(inactive)) return false;
+    const r = node.getBoundingClientRect();
+    return r.height > 0 && r.left < width && r.right > 0;
+  }
+
   function locate() {
-    const chatRoute = /\/(?:episodes|chats?)\/[^/]+/.test(location.pathname);
+    const chatRoute = /\/(?:episodes|chats?)\/[^/]+|^\/u\/[^/]+\/c\/[^/]+/.test(location.pathname);
     const hintPattern = /메[시세]지.{0,10}(보내|입력)|채팅.{0,8}입력|(?:type|send) a message/i;
     for (const field of document.querySelectorAll(fields)) {
-      if (!field.getClientRects().length ||
+      if (!inView(field, document.documentElement.clientWidth) ||
           field.closest('dialog,[role="dialog"],[aria-modal="true"],.wrtn-markdown,[data-message-group-id]')) continue;
       const innerHint = field.querySelector('[data-placeholder]')?.getAttribute('data-placeholder');
       const hint = ['placeholder', 'aria-label', 'data-placeholder'].map(a => field.getAttribute(a)).concat(innerHint).join(' ');
@@ -178,43 +186,75 @@
     press = null;
   }
 
+  function roomKey() {
+    return location.pathname + (location.search || '');
+  }
+
+  function enterRoom() {
+    if (headerRoom === roomKey()) return;
+    clearHeaders();
+    headerRoom = roomKey();
+    structureDirty = true;
+  }
+
   // Pick single rows first. A compact wrapper containing both rows must
   // never become the tap target or slide along with the title.
   function topRows(width) {
     const candidates = new Map();
+    const logos = new Set();
+    const roots = 'header, [role="banner"], nav, .sticky, .fixed';
     const inspected = new Set();
     function inspect(start) {
       for (let el = start; el && el !== document.body; el = el.parentElement) {
         if (inspected.has(el) || el.closest(excluded)) break;
+        if (el.closest(inactive)) continue;
         inspected.add(el);
         const r = el.getBoundingClientRect();
         if (r.height > 84) break;
-        if (r.width < width * .8 || r.height < 30 || r.top < -160 || r.top > 100 ||
+        if (r.width < width * .8 || r.left > width * .2 || r.right < width * .8 || r.height < 30 || r.top < -160 || r.top > 100 ||
             el.contains(card) || el.querySelector('[data-message-group-id], .wrtn-markdown')) continue;
         const graphics = [...el.querySelectorAll(icons)].map(icon => icon.getBoundingClientRect())
           .filter(box => box.width > 4 && box.width < width * .45 && box.height > 4);
-        if (graphics.some(box => box.right > width * .74) && graphics.length >= 2) candidates.set(el, r);
+        const right = graphics.some(box => box.right > width * .74);
+        if (right && graphics.length >= 2) logos.add(el);
+        // A fresh room can have an empty name, or just one menu button.
+        // Keep the stricter logo test and relax only the adjacent title row.
+        const named = (el.innerText || el.getAttribute('aria-label') || '').trim();
+        const compact = el.parentElement?.getBoundingClientRect().height <= 170;
+        if (logos.has(el) || (right && (named || compact)) ||
+            (el.closest(roots) && (right || (named && el.querySelector('h1,h2,[role="heading"],button')))))
+          candidates.set(el, r);
       }
     }
     const bottom = Math.min(152, card.getBoundingClientRect().top);
     for (let y = 12; y < bottom; y += 16) inspect(document.elementFromPoint(width / 2, y));
-    // A restored room can start with the native header translated off screen.
-    // Its controls still have layout boxes even though hit testing misses them.
-    if (candidates.size < 2) {
-      for (const root of document.querySelectorAll('header, [role="banner"], nav, .sticky, .fixed')) {
-        const r = root.getBoundingClientRect();
-        if (r.height < 30 || r.height > 170 || r.top < -160 || r.top > 80 || root.closest(excluded)) continue;
-        for (const icon of root.querySelectorAll(icons)) inspect(icon);
+    function findPair() {
+      const nodes = [...candidates.keys()];
+      const single = nodes.filter(el => !nodes.some(child =>
+        el.contains(child) && candidates.get(child).height < candidates.get(el).height * .65));
+      const rows = single.filter(el => !single.some(parent => parent !== el && parent.contains(el)))
+        .sort((a, b) => candidates.get(a).top - candidates.get(b).top);
+      for (const first of rows) {
+        const r = candidates.get(first);
+        if (!logos.has(first) || r.top > 20) continue;
+        const next = rows.find(el => el !== first && Math.abs(candidates.get(el).top - r.bottom) < 12);
+        if (next) return [first, next];
       }
     }
-    const single = [...candidates.keys()].filter(el => ![...candidates.keys()].some(child =>
-      el.contains(child) && candidates.get(child).height < candidates.get(el).height * .65));
-    const rows = single.filter(el => !single.some(parent => parent !== el && parent.contains(el))).sort((a, b) => candidates.get(a).top - candidates.get(b).top);
-    const first = rows[0];
-    if (!first || candidates.get(first).top > 20) return;
-    const next = rows.find(el => el !== first && Math.abs(candidates.get(el).top - candidates.get(first).bottom) < 12 &&
-      (el.innerText || el.getAttribute('aria-label') || '').trim());
-    if (next) return [first, next];
+    const pair = findPair();
+    if (pair) return pair;
+    // The welcome panel may cover the centre. A wrapper and its child
+    // count as two candidates but still represent just one row.
+    for (const x of [width * .09, width * .91])
+      for (let y = 12; y < bottom; y += 20) inspect(document.elementFromPoint(x, y));
+    for (const root of document.querySelectorAll(roots)) {
+      const r = root.getBoundingClientRect();
+      if (r.height < 30 || r.height > 170 || r.top < -160 || r.top > 100 || root.closest(excluded)) continue;
+      inspect(root);
+      for (const child of root.children) inspect(child);
+      for (const icon of root.querySelectorAll(icons)) inspect(icon);
+    }
+    return findPair();
   }
 
   function anchorRule(node, name, nested, revealOffset) {
@@ -244,9 +284,8 @@
   }
 
   function syncHeaders(width) {
-    if (headerRoom !== location.pathname) clearHeaders();
-    headerRoom = location.pathname;
-    if (headerWidth === width && logo?.isConnected && title?.isConnected &&
+    if (headerWidth === width && sheet?.isConnected && inView(logo, width) && inView(title, width) &&
+        logo.hasAttribute(barMark) && title.hasAttribute(barMark) &&
         (!shell || shell.contains(logo) && shell.contains(title))) return alignTitle();
     detachBars();
     headerWidth = width;
@@ -303,8 +342,10 @@
         (viewport && Math.abs(viewport.scale - 1) > 0.01) || el.closest(excluded)) return false;
 
     // A tap can arrive between pageshow / a React replacement and the next frame.
-    const {box, field} = card?.isConnected && editor?.isConnected && card.contains(editor) &&
-      !structureDirty ? {box: card, field: editor} : locate() || {};
+    const cached = !structureDirty && headerRoom === roomKey() && card?.isConnected &&
+      editor?.isConnected && card.contains(editor) &&
+      (card.contains(el) || inView(card, document.documentElement.clientWidth));
+    const {box, field} = cached ? {box: card, field: editor} : locate() || {};
     if (!box?.contains(el)) return false;
     const rect = box.getBoundingClientRect();
     const x = event.clientX, y = event.clientY;
@@ -371,9 +412,10 @@
     if (!event.isPrimary || event.button !== 0) return;
     const zone = composerTap(event);
     if (!zone) return;
-    if (headerRoom !== location.pathname) {
-      clearHeaders();
-      headerRoom = location.pathname;
+    enterRoom();
+    if (!card?.contains(event.target) || !title?.isConnected) {
+      structureDirty = true;
+      schedule();
     }
     if (zone === 'gap') {
       gapTarget = event.target;
@@ -393,7 +435,7 @@
     // Validate only the initial hit. Opening the keyboard can move the
     // composer before release. Keep focus, selection and clicks native.
     if (!press || press.id !== event.pointerId) return;
-    const tap = !moved(event) && event.timeStamp - press.time < 450 && headerRoom === location.pathname;
+    const tap = !moved(event) && event.timeStamp - press.time < 450 && headerRoom === roomKey();
     press = null;
     if (!tap) {
       gapTarget = null;
@@ -413,9 +455,11 @@
     frame = 0;
     if (document.hidden || suspended) return;
     if (!mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
+    enterRoom();
     const resuming = performance.now() < resumeUntil;
     if (resuming) schedule();
-    if (structureDirty || !card?.isConnected || !card.getClientRects().length || !layer?.contains(card)) {
+    if (structureDirty || !inView(card, document.documentElement.clientWidth) ||
+        !editor?.isConnected || !card.contains(editor) || !layer?.contains(card)) {
       structureDirty = false;
       const {box: candidate, field} = locate() || {};
       if (!candidate) {
@@ -423,6 +467,7 @@
         return;
       }
       if (candidate !== card || !layer?.contains(candidate)) {
+        if (card && candidate !== card) detachBars();
         detach();
         attach(candidate);
       }
@@ -493,7 +538,11 @@
     // an extension adds the second toolbar row after resuming.
     if (!card || records.some(r => card.contains(r.target) || r.target === card.parentElement)) structureDirty = true;
     schedule();
-  }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
+  }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder', 'data-placeholder', 'contenteditable', 'inert', 'aria-hidden']});
+  // Client-side navigation may finish before the new editor mounts.
+  window.navigation?.addEventListener('currententrychange', followKeyboard);
+  window.addEventListener('popstate', followKeyboard);
+  document.addEventListener('animationend', schedule, true);
   window.addEventListener('resize', followKeyboard);
   window.addEventListener('scroll', schedule, {passive: true});
   viewport?.addEventListener('resize', followKeyboard);
