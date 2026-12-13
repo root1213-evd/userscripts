@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.3.0
-// @description  입력창을 키보드 또는 화면 하단에 맞추고 채팅 여백 탭으로 상단 메뉴를 열고 닫습니다.
+// @version      1.4.1
+// @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
 // @grant        none
@@ -23,7 +23,10 @@
   let restingHeight = viewport?.height || innerHeight;
   let layoutWidth = document.documentElement.clientWidth;
   let viewportSetting;
-  let keyboardWasOpen = false;
+  let probe, auditTimer;
+  let structureDirty = true;
+  let resumeUntil = 0;
+  let suspended = false;
 
   // With the default visual-only resize, moving the input out of a clipped
   // footer can make its bounds look right even though the editor is invisible.
@@ -61,34 +64,78 @@
     shift = 0;
   }
 
-  function reset() {
+  function detach() {
     observer.disconnect();
     release();
     card = layer = null;
+    clearTimeout(auditTimer);
+    auditTimer = null;
+  }
+
+  function reset() {
+    clearHeaders();
+    detach();
+    probe?.remove();
+    probe = null;
     restoreViewport();
   }
 
-  function locate(bottom) {
+  function locate() {
+    const chatRoute = /\/(?:episodes|chats?)\/[^/]+/.test(location.pathname);
+    const hintPattern = /메[시세]지.{0,10}(보내|입력)|채팅.{0,8}입력|(?:type|send) a message/i;
     for (const field of document.querySelectorAll(fields)) {
-      const hint = ['placeholder', 'aria-label', 'data-placeholder'].map(a => field.getAttribute(a)).join(' ');
-      if (!field.closest('.__chat_input_textarea') && !/메[시세]지.{0,10}(보내|입력)|채팅.{0,8}입력|(?:type|send) a message/i.test(hint)) continue;
-      if (!field.getClientRects().length || field.closest('dialog,[role="dialog"],[aria-modal="true"]')) continue;
+      if (!field.getClientRects().length ||
+          field.closest('dialog,[role="dialog"],[aria-modal="true"],.wrtn-markdown,[data-message-group-id]')) continue;
+      const innerHint = field.querySelector('[data-placeholder]')?.getAttribute('data-placeholder');
+      const hint = ['placeholder', 'aria-label', 'data-placeholder'].map(a => field.getAttribute(a)).concat(innerHint).join(' ');
+      if (!hintPattern.test(hint) && !field.closest('.__chat_input_textarea') &&
+          !(chatRoute && field.matches('.tiptap.ProseMirror'))) continue;
 
-      let fallback = null;
+      // Include the complete send row even when toolbar extensions wrap it
+      // or insert their own rounded buttons beside the editor.
+      const fieldRect = field.getBoundingClientRect();
+      let fallback, rounded, bordered;
       for (let box = field.parentElement; box && box !== document.body; box = box.parentElement) {
+        if (box.matches('main,[role="main"]') || box.querySelector('[data-message-group-id]')) break;
         const rect = box.getBoundingClientRect();
-        if (rect.height > Math.max(250, innerHeight * 0.55)) break;
+        if (rect.height > Math.max(300, fieldRect.height + 210) || rect.top < fieldRect.top - 80) break;
         if (rect.width < document.documentElement.clientWidth * 0.55 || !box.querySelector(controls)) continue;
-        // A keyboard can resize only the visual viewport. The original card
-        // can still be pinned to the layout viewport when we first see it.
-        if (Math.min(Math.abs(bottom - rect.bottom), Math.abs(innerHeight - rect.bottom)) > 96 &&
-            !field.matches(':focus, :focus-within')) continue;
         fallback ??= box;
-        const style = getComputedStyle(box);
-        if (parseFloat(style.borderBottomLeftRadius) > 0 || parseFloat(style.borderBottomRightRadius) > 0) return box;
+        const css = getComputedStyle(box);
+        const round = parseFloat(css.borderBottomLeftRadius) || parseFloat(css.borderBottomRightRadius);
+        if (!round) continue;
+        rounded ??= box;
+        if (parseFloat(css.borderBottomWidth)) bordered ??= box;
+        if (box.querySelector('[data-ctbd-row]')) return box;
       }
-      if (fallback) return fallback;
+      if (fallback) return bordered || rounded || fallback;
     }
+  }
+
+  function viewportBottom() {
+    if (!probe) {
+      probe = document.createElement('i');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = 'all:initial!important;position:fixed!important;bottom:0!important;left:0!important;width:0!important;height:0!important;visibility:hidden!important;pointer-events:none!important';
+      document.documentElement.append(probe);
+    }
+    const layoutBottom = probe.getBoundingClientRect().bottom;
+    const visualBottom = viewport ? viewport.height + viewport.offsetTop : layoutBottom;
+    const width = document.documentElement.clientWidth;
+    if (Math.abs(width - layoutWidth) > 4) {
+      layoutWidth = width;
+      restingHeight = layoutBottom;
+    }
+    restingHeight = Math.max(restingHeight, layoutBottom);
+    const keys = keyboard?.boundingRect;
+    if (keyboard?.overlaysContent && keys?.height > 0 && keys.width >= width * .9 &&
+        keys.bottom >= Math.min(layoutBottom, visualBottom) - 2)
+      return Math.min(layoutBottom, visualBottom, keys.top);
+    // Under resizes-content the browser's fixed bottom already follows the
+    // IME, including its accessory row. Ignore stale visual-only insets on
+    // return. If only the visual viewport shrinks, use its visible bottom.
+    if (restingHeight - layoutBottom > 80 && layoutBottom - visualBottom <= 80) return layoutBottom;
+    return Math.min(layoutBottom, visualBottom);
   }
 
   function attach(nextCard) {
@@ -107,115 +154,150 @@
     if (layer.parentElement) observer.observe(layer.parentElement);
   }
 
-  const barMark = 'data-crack-dock-topbar';
-  const message = '[data-message-group-id], .wrtn-markdown';
-  const interactive = 'a, button, input, textarea, select, label, summary, svg, img, video, canvas, [tabindex="0"], .cursor-pointer, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="link"], [role="menu"], [role="dialog"], [role="navigation"], [aria-modal="true"], [aria-haspopup], dialog, nav, aside, [popover], #igx-live-popup, #igx-live-settings';
-  let bars = [], barStyle, headerRoom, headersOpen = false, press;
-  let headerWidth = 0, checkedLayout = false;
+  const barMark = 'data-crack-dock-bar';
+  const actions = 'button, a, select, label, [role="button"], [role="link"], [aria-haspopup], input:not([type="text"]), .cursor-pointer';
+  const icons = 'button, [role="button"], a, svg, img';
+  const excluded = '[data-message-group-id], .wrtn-markdown, aside, dialog, [role="dialog"], [role="menu"], [aria-modal="true"], [popover], #igx-live-popup, #igx-live-settings';
+  let headerRoom, headerWidth, logo, title, shell, sheet, press;
+  let titleOpen = false;
+
+  function detachBars() {
+    for (const node of [logo, title, shell]) node?.removeAttribute(barMark);
+    sheet?.remove();
+    logo = title = shell = sheet = null;
+  }
 
   function clearHeaders() {
-    for (const {node} of bars) node.removeAttribute(barMark);
-    bars = [];
-    barStyle?.remove();
-    barStyle = null;
-    headersOpen = false;
+    detachBars();
     headerRoom = null;
-    checkedLayout = false;
+    titleOpen = false;
     press = null;
   }
 
-  function drawHeaders() {
-    if (!barStyle) {
-      barStyle = document.createElement('style');
-      document.head.append(barStyle);
-    }
-    barStyle.textContent = bars.map(({node, top, size, display, position}, index) => {
-      node.setAttribute(barMark, String(index));
-      const selector = '[' + barMark + '="' + index + '"]';
-      if (!headersOpen) return selector + '{display:none!important}';
-      return selector + '{display:' + display + '!important;position:' + position +
-        '!important;top:' + top + 'px!important;bottom:auto!important;height:' + size +
-        'px!important;max-height:none!important;min-height:' + size + 'px!important;box-sizing:border-box!important;' +
-        'translate:none!important;transform:none!important;margin-top:0!important;' +
-        'opacity:1!important;visibility:visible!important;transition:none!important}';
-    }).join('\n');
-  }
-
-  // Identify the compact full-width shell(s) containing the logo/menu and room
-  // actions. Depending on the mobile layout both rows can share a moving parent.
-  function syncHeaders(width) {
-    if (headerRoom !== location.pathname || Math.abs(width - headerWidth) > 3) {
-      clearHeaders();
-      headerRoom = location.pathname;
-      headerWidth = width;
-    }
-    if (checkedLayout && bars.every(({node}) => node.isConnected)) return;
-    checkedLayout = true;
-    const oldCount = bars.length;
-    bars = bars.filter(({node}) => node.isConnected);
-    const editorTop = card.getBoundingClientRect().top;
-    const found = new Set();
-    for (let y = 10; y < Math.min(126, editorTop); y += 16) {
-      for (let node = document.elementFromPoint(width / 2, y); node && node !== document.body; node = node.parentElement) {
-        if (node.closest(message + ',dialog,aside,[role="dialog"],[aria-modal="true"],[popover]')) break;
-        const rect = node.getBoundingClientRect();
-        if (rect.height > 138) break;
-        if (rect.width < width * .82 || rect.height < 32 || rect.top < -1 || rect.top > 80 ||
-            node.contains(card) || node.querySelector(message)) continue;
-        // Icon-only React controls may be divs. Check that independent control
-        // graphics actually occupy both ends, or a title and right-side actions.
-        const icons = Array.from(node.querySelectorAll('svg,img,button,[role="button"],a')).map(el => el.getBoundingClientRect())
-          .filter(r => r.width > 5 && r.width < width * .45 && r.height > 5);
-        if (!icons.some(r => r.right > width * .73) ||
-            !(icons.some(r => r.left < width * .28) ||
-              (node.textContent.trim() && icons.some(r => r.right < width * .86)))) continue;
-        found.add(node);
+  // Pick single rows first. A compact wrapper containing both rows must
+  // never become the tap target or slide along with the title.
+  function topRows(width) {
+    const candidates = new Map();
+    const inspected = new Set();
+    function inspect(start) {
+      for (let el = start; el && el !== document.body; el = el.parentElement) {
+        if (inspected.has(el) || el.closest(excluded)) break;
+        inspected.add(el);
+        const r = el.getBoundingClientRect();
+        if (r.height > 84) break;
+        if (r.width < width * .8 || r.height < 30 || r.top < -160 || r.top > 100 ||
+            el.contains(card) || el.querySelector('[data-message-group-id], .wrtn-markdown')) continue;
+        const graphics = [...el.querySelectorAll(icons)].map(icon => icon.getBoundingClientRect())
+          .filter(box => box.width > 4 && box.width < width * .45 && box.height > 4);
+        if (graphics.some(box => box.right > width * .74) && graphics.length >= 2) candidates.set(el, r);
       }
     }
-    const roots = [...found].filter(node => ![...found].some(other => other !== node && other.contains(node)));
-    const additions = roots.filter(node => !bars.some(b => b.node.contains(node) || node.contains(b.node)));
-    if (!additions.length) {
-      if (bars.length !== oldCount && barStyle) drawHeaders();
-      return;
+    const bottom = Math.min(152, card.getBoundingClientRect().top);
+    for (let y = 12; y < bottom; y += 16) inspect(document.elementFromPoint(width / 2, y));
+    // A restored room can start with the native header translated off screen.
+    // Its controls still have layout boxes even though hit testing misses them.
+    if (candidates.size < 2) {
+      for (const root of document.querySelectorAll('header, [role="banner"], nav, .sticky, .fixed')) {
+        const r = root.getBoundingClientRect();
+        if (r.height < 30 || r.height > 170 || r.top < -160 || r.top > 80 || root.closest(excluded)) continue;
+        for (const icon of root.querySelectorAll(icons)) inspect(icon);
+      }
     }
-    for (const node of additions) {
-      const rect = node.getBoundingClientRect(), css = getComputedStyle(node);
-      const position = ['absolute', 'fixed'].includes(css.position) ? css.position : 'sticky';
-      const top = position === 'absolute' ? node.offsetTop : Math.max(0, Math.round(rect.top));
-      bars.push({node, top, size: rect.height, display: css.display, position});
-    }
-    drawHeaders();
+    const single = [...candidates.keys()].filter(el => ![...candidates.keys()].some(child =>
+      el.contains(child) && candidates.get(child).height < candidates.get(el).height * .65));
+    const rows = single.filter(el => !single.some(parent => parent !== el && parent.contains(el))).sort((a, b) => candidates.get(a).top - candidates.get(b).top);
+    const first = rows[0];
+    if (!first || candidates.get(first).top > 20) return;
+    const next = rows.find(el => el !== first && Math.abs(candidates.get(el).top - candidates.get(first).bottom) < 12 &&
+      (el.innerText || el.getAttribute('aria-label') || '').trim());
+    if (next) return [first, next];
   }
 
-  function chatMargin(event) {
-    const el = event.target;
-    if (!card || !bars.length || el.nodeType !== 1 || el.closest(interactive) ||
-        layer.contains(el) || bars.some(b => b.node.contains(el)) ||
-        event.clientY >= card.getBoundingClientRect().top) return false;
-    const group = document.querySelector(message);
-    let surface = group?.parentElement;
-    while (surface && surface !== document.body &&
-           !/(auto|scroll)/.test(getComputedStyle(surface).overflowY) &&
-           !surface.matches('.stick-to-bottom,main')) surface = surface.parentElement;
-    if (!el.closest(message + ',.stick-to-bottom') &&
-        !(surface && surface !== document.body && surface.contains(el))) return false;
+  function anchorRule(node, name, nested, revealOffset) {
+    const r = node.getBoundingClientRect(), css = getComputedStyle(node);
+    const pos = ['fixed', 'absolute'].includes(css.position) ? css.position : nested ? css.position : 'sticky';
+    const top = pos === 'relative' ? 0 : pos === 'absolute' && nested ? node.offsetTop : Math.round(r.top + revealOffset);
+    return '[' + barMark + '^="' + name + '"]{position:' + pos + '!important;top:' + top +
+      'px!important;bottom:auto!important;display:' + css.display + '!important;transform:none!important;' +
+      'translate:none!important;margin-top:0!important;opacity:1!important;visibility:visible!important}';
+  }
 
-    // A paragraph's box includes its empty right gutter. Only reject a tap
-    // on an actual glyph, so gutters and the space between messages work.
-    const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
-    const textNode = range?.startContainer;
-    if (textNode?.nodeType === 3 && textNode.length) {
-      const i = range.startOffset;
-      range.setStart(textNode, Math.max(0, i - 1));
-      range.setEnd(textNode, Math.min(textNode.length, i + 1));
-      if ([...range.getClientRects()].some(r => event.clientX >= r.left && event.clientX <= r.right &&
-          event.clientY >= r.top && event.clientY <= r.bottom)) return false;
+  function syncHeaders(width) {
+    if (headerRoom !== location.pathname) clearHeaders();
+    headerRoom = location.pathname;
+    if (headerWidth === width && logo?.isConnected && title?.isConnected &&
+        (!shell || shell.contains(logo) && shell.contains(title))) return;
+    detachBars();
+    headerWidth = width;
+    const pair = topRows(width);
+    if (!pair) return;
+    [logo, title] = pair;
+    const logoRect = logo.getBoundingClientRect(), titleRect = title.getBoundingClientRect();
+    const height = titleRect.height;
+    for (let p = logo.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (p.getBoundingClientRect().height > titleRect.bottom - logoRect.top + 12 || p.contains(card)) break;
+      if (p.contains(title)) shell = p;
     }
-    return true;
+    const motion = '220ms cubic-bezier(.2,.7,.2,1)';
+    const revealOffset = Math.max(0, -logoRect.top);
+    let css = anchorRule(logo, 'logo', !!shell, revealOffset) + anchorRule(title, 'title', !!shell, revealOffset);
+    css += '[' + barMark + '="logo"]{box-sizing:border-box!important;min-height:' +
+      logoRect.height + 'px!important;flex-shrink:0!important}';
+    const inFlow = !['absolute', 'fixed'].includes(getComputedStyle(title).position);
+    const titleRule = '[' + barMark + '^="title"]';
+    const closed = '[' + barMark + '="title-closed"]';
+    if (shell) {
+      const h = shell.getBoundingClientRect().height;
+      css += anchorRule(shell, 'shell', false, revealOffset) +
+        '[' + barMark + '^="shell"]{box-sizing:border-box!important;min-height:0!important;max-height:none!important;' +
+        'height:' + h + 'px!important;transition:height ' + motion + '!important}' +
+        '[' + barMark + '="shell-closed"]{height:' + (h - height) + 'px!important}';
+    }
+    css += titleRule + '{box-sizing:border-box!important;height:' + height + 'px!important;min-height:' + height +
+      'px!important;flex-shrink:0!important;clip-path:inset(0 -100vmax -100vmax)!important;' +
+      'transition:translate ' + motion + ',clip-path ' + motion + ',margin-bottom ' + motion + ',visibility 0s!important}' +
+      closed + '{translate:0 -100%!important;clip-path:inset(100% -100vmax 0)!important;' +
+      'pointer-events:none!important;visibility:hidden!important;' +
+      'transition-delay:0s,0s,0s,220ms!important;' +
+      (inFlow ? 'margin-bottom:-' + height + 'px!important;' : '') + '}' +
+      '@media(prefers-reduced-motion:reduce){' + titleRule + ',[' + barMark + '^="shell"]{transition:none!important}}';
+    sheet = document.createElement('style');
+    sheet.textContent = css;
+    document.head.append(sheet);
+    logo.setAttribute(barMark, 'logo');
+    applyTitleState();
+  }
+
+  function applyTitleState() {
+    const state = titleOpen ? '-open' : '-closed';
+    title?.setAttribute(barMark, 'title' + state);
+    shell?.setAttribute(barMark, 'shell' + state);
+  }
+
+  function composerTap(event) {
+    const el = event.target;
+    if (!card?.contains(el) || el.nodeType !== 1 || el.closest(excluded)) return false;
+    if (el.closest(fields)) return true;
+    const control = el.closest(actions + ',svg,img');
+    if (control && control !== card && card.contains(control)) return false;
+    const rect = card.getBoundingClientRect();
+    const x = event.clientX, y = event.clientY;
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false;
+    const middle = (rect.left + rect.right) / 2;
+    const buttons = [...card.querySelectorAll(actions + ',svg,img')].map(node => node.getBoundingClientRect())
+      .filter(b => b.width > 0 && b.height > 0 && b.width < rect.width * .55 &&
+        b.bottom <= rect.bottom + 1 && b.top >= rect.top);
+    if (!buttons.length) return false;
+    const toolbarTop = Math.min(...buttons.map(b => b.top));
+    if (y < toolbarTop) return true;
+    const band = buttons.filter(b => y >= b.top && y <= b.bottom);
+    const leftEdge = Math.max(...band.filter(b => b.right <= middle).map(b => b.right));
+    const rightEdge = Math.min(...band.filter(b => b.right > middle).map(b => b.left));
+    return Number.isFinite(leftEdge) && Number.isFinite(rightEdge) && x > leftEdge && x < rightEdge;
   }
 
   document.addEventListener('pointerdown', event => {
-    press = event.isPrimary && event.button === 0 && chatMargin(event)
+    press = event.isPrimary && event.button === 0 && composerTap(event)
       ? {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp} : null;
   }, true);
   function moved(event) {
@@ -226,49 +308,48 @@
   }, {capture: true, passive: true});
   document.addEventListener('pointercancel', () => { press = null; }, true);
   document.addEventListener('pointerup', event => {
-    if (press && press.id === event.pointerId && !moved(event) && event.timeStamp - press.time < 450 &&
-        !window.getSelection()?.toString() && chatMargin(event)) {
-      headersOpen = !headersOpen;
-      drawHeaders();
+    // Focusing the editor can move it as the keyboard opens. Hit-test at
+    // pointerdown and let the original focus, caret and click handlers run.
+    if (press && press.id === event.pointerId && !moved(event) && event.timeStamp - press.time < 450) {
+      titleOpen = !titleOpen;
+      applyTitleState();
+      if (!title) schedule();
     }
     press = null;
   }, true);
 
   function update() {
     frame = 0;
-    if (document.hidden || !mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) {
-      clearHeaders();
-      return reset();
+    if (document.hidden || suspended) return;
+    if (!mobile.matches || (viewport && Math.abs(viewport.scale - 1) > 0.01)) return reset();
+    const resuming = performance.now() < resumeUntil;
+    if (resuming) schedule();
+    if (structureDirty || !card?.isConnected || !card.getClientRects().length || !layer?.contains(card)) {
+      structureDirty = false;
+      const candidate = locate();
+      if (!candidate) {
+        if (!resuming) reset();
+        return;
+      }
+      if (candidate !== card || !layer?.contains(candidate)) {
+        detach();
+        attach(candidate);
+      }
     }
-    const height = viewport?.height || innerHeight;
-    const width = document.documentElement.clientWidth;
-    if (Math.abs(width - layoutWidth) > 4) {
-      layoutWidth = width;
-      restingHeight = Math.max(height, innerHeight);
-    }
-    const focused = !!document.activeElement?.closest(fields);
-    const keys = keyboard?.boundingRect;
-    const visibleBottom = height + (viewport?.offsetTop || 0);
-    const dockedKeys = keys?.height > 0 && keys.width >= width * 0.9 &&
-      keys.bottom >= visibleBottom - 2;
-    const keyboardVisible = dockedKeys || innerHeight - height > 80 ||
-      ((focused || keyboardWasOpen) && restingHeight - height > 80);
-    if (!focused && !keyboardVisible) restingHeight = height;
-    keyboardWasOpen = keyboardVisible;
-    const bottom = dockedKeys ? Math.min(visibleBottom, keys.top) : visibleBottom;
-
-    if (!card?.isConnected || !card.getClientRects().length || !card.querySelector(fields) || !layer?.contains(card)) {
-      reset();
-      const candidate = locate(bottom);
-      if (candidate) attach(candidate);
-    }
-
-    if (!card) return clearHeaders();
-    syncHeaders(width);
-    // Read the real card edge, including Crack's own keyboard inset. Apply
-    // only the remaining distance to avoid counting the keyboard twice.
-    const gap = bottom - card.getBoundingClientRect().bottom + shift;
-    const next = keyboardVisible || (gap > 0 && gap <= 56) ? Math.round(gap * 2) / 2 : 0;
+    syncHeaders(document.documentElement.clientWidth);
+    // CSS transforms, browser chrome and extension toolbars can move the
+    // footer without a resize or DOM mutation. Keep checking its measured
+    // edge for as long as this chat is visible, including after focus loss.
+    if (!auditTimer) auditTimer = setTimeout(() => {
+      auditTimer = null;
+      schedule();
+    }, 200);
+    const error = viewportBottom() - card.getBoundingClientRect().bottom;
+    if (Math.abs(error) < 0.5) return;
+    const bounds = layer.getBoundingClientRect();
+    const scale = layer.offsetHeight && bounds.height / layer.offsetHeight || 1;
+    const limit = Math.max(innerHeight, restingHeight);
+    const next = Math.max(-limit, Math.min(limit, Math.round((shift + error / scale) * 2) / 2));
     if (next === shift) return;
     if (!next) return release();
     shift = next;
@@ -282,7 +363,30 @@
   }
 
   function schedule() {
-    if (!frame) frame = requestAnimationFrame(update);
+    if (!frame && !document.hidden && !suspended) frame = requestAnimationFrame(update);
+  }
+
+  function suspendDock() {
+    // A pending animation frame may never run once the tab is backgrounded.
+    suspended = true;
+    press = null;
+    clearTimeout(settleTimer);
+    cancelAnimationFrame(frame);
+    frame = 0;
+    resumeUntil = 0;
+    detach();
+  }
+
+  function resumeDock() {
+    if (document.hidden) return;
+    suspended = false;
+    // Re-read the native footer without our old translation, even if the
+    // page was restored from the back-forward cache with the editor focused.
+    detach();
+    cancelAnimationFrame(frame);
+    frame = 0;
+    resumeUntil = performance.now() + 1200;
+    schedule();
   }
 
   function followKeyboard() {
@@ -293,10 +397,9 @@
   }
 
   new MutationObserver(records => {
-    if (!bars.length || (bars.length === 1 && bars[0].size < 76 &&
-        records.some(record => record.addedNodes.length &&
-          [...record.addedNodes].some(n => n.nodeType === 1 && !n.closest(message) &&
-            (n.matches('header,nav') || n.querySelector('svg,img')))))) checkedLayout = false;
+    // Re-select the actual bordered card if React replaces the editor or
+    // an extension adds the second toolbar row after resuming.
+    if (!card || records.some(r => card.contains(r.target) || r.target === card.parentElement)) structureDirty = true;
     schedule();
   }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder']});
   window.addEventListener('resize', followKeyboard);
@@ -306,15 +409,17 @@
   keyboard?.addEventListener('geometrychange', followKeyboard);
   function onInputTouch(event) {
     if (!event.target.closest?.(fields)) return;
-    if (!keyboardWasOpen) restingHeight = Math.max(restingHeight, viewport?.height || innerHeight);
+    structureDirty = true;
     followKeyboard();
   }
   document.addEventListener('pointerdown', onInputTouch, true);
   document.addEventListener('focusin', onInputTouch, true);
   document.addEventListener('focusout', followKeyboard, true);
   document.addEventListener('transitionend', schedule, true);
-  document.addEventListener('visibilitychange', followKeyboard);
-  window.addEventListener('pageshow', followKeyboard);
+  document.addEventListener('visibilitychange', () => document.hidden ? suspendDock() : resumeDock());
+  window.addEventListener('pagehide', suspendDock);
+  window.addEventListener('pageshow', resumeDock);
+  window.addEventListener('focus', resumeDock);
   mobile.addEventListener('change', followKeyboard);
   followKeyboard();
 })();
