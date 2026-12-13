@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.3
+// @version      1.4.4
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -313,7 +313,7 @@
     // A clickable wrapper around the editor is still part of the input.
     const action = el.closest(actions);
     if (action && box.contains(action) && !action.contains(field)) return false;
-    if (field.contains(el)) return true;
+    if (field.contains(el)) return 'input';
 
     const input = field.getBoundingClientRect();
     // Use the whole lower row, including padding. The small dots and the
@@ -333,37 +333,77 @@
         continue;
       }
       if (b.bottom <= input.bottom || b.width >= rect.width * .55) continue;
-      rowTop = Math.min(rowTop, b.top);
+      // Include the toolbar's own padding, but not the editor wrapper.
+      let row = node;
+      while (row.parentElement !== box && !row.parentElement.contains(field)) row = row.parentElement;
+      rowTop = Math.min(rowTop, b.top, row.getBoundingClientRect().top);
       if (b.right <= x) left = true;
       if (b.left >= x) right = true;
     }
-    return y <= input.bottom || y < rowTop || (left && right);
+    if (y <= input.bottom || y < rowTop) return 'input';
+    return left && right ? 'gap' : false;
   }
 
+  // Keep the current focus (including no focus) instead of reopening the IME.
+  // Cancel the browser's focus transfer and the site's delegated click only
+  // for the same blank-space gesture. Never cancel input or button taps.
+  let gapTarget, gapTimer;
+  function consumeGap(event) {
+    if (event.cancelable) event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  function guardGap(event) {
+    if (!gapTarget || event.target !== gapTarget) return;
+    if (event.type === 'click' && !event.detail) return;
+    consumeGap(event);
+    if (event.type === 'click') gapTarget = null;
+  }
+  window.addEventListener('mousedown', guardGap, true);
+  window.addEventListener('click', guardGap, true);
+  window.addEventListener('touchend', guardGap, {capture: true, passive: false});
+  window.addEventListener('touchstart', event => {
+    if (gapTarget && event.target === gapTarget) event.stopImmediatePropagation();
+  }, {capture: true, passive: true});
+
   window.addEventListener('pointerdown', event => {
-    press = null;
-    if (!event.isPrimary || event.button !== 0 || !composerTap(event)) return;
+    clearTimeout(gapTimer);
+    press = gapTarget = null;
+    if (!event.isPrimary || event.button !== 0) return;
+    const zone = composerTap(event);
+    if (!zone) return;
     if (headerRoom !== location.pathname) {
       clearHeaders();
       headerRoom = location.pathname;
     }
+    if (zone === 'gap') {
+      gapTarget = event.target;
+      consumeGap(event);
+    }
     press = {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
       tolerance: event.pointerType === 'touch' ? 12 : 8};
-  }, {capture: true, passive: true});
+  }, {capture: true, passive: false});
   function moved(event) {
     return Math.hypot(event.clientX - press.x, event.clientY - press.y) > press.tolerance;
   }
   window.addEventListener('pointermove', event => {
-    if (press && press.id === event.pointerId && moved(event)) press = null;
+    if (press && press.id === event.pointerId && moved(event)) press = gapTarget = null;
   }, {capture: true, passive: true});
-  window.addEventListener('pointercancel', () => { press = null; }, true);
+  window.addEventListener('pointercancel', () => { press = gapTarget = null; }, true);
   window.addEventListener('pointerup', event => {
     // Validate only the initial hit. Opening the keyboard can move the
     // composer before release. Keep focus, selection and clicks native.
     if (!press || press.id !== event.pointerId) return;
     const tap = !moved(event) && event.timeStamp - press.time < 450 && headerRoom === location.pathname;
     press = null;
-    if (!tap) return;
+    if (!tap) {
+      gapTarget = null;
+      return;
+    }
+    if (gapTarget) {
+      event.stopImmediatePropagation();
+      // Some browsers skip click entirely after a canceled touchend.
+      gapTimer = setTimeout(() => { gapTarget = null; }, 600);
+    }
     titleOpen = !titleOpen;
     applyTitleState();
     if (!title?.isConnected) schedule();
@@ -421,7 +461,7 @@
   function suspendDock() {
     // A pending animation frame may never run once the tab is backgrounded.
     suspended = true;
-    press = null;
+    press = gapTarget = null;
     clearTimeout(settleTimer);
     cancelAnimationFrame(frame);
     frame = 0;
