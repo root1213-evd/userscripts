@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.7
+// @version      1.4.8
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -86,6 +86,83 @@
     if (!node?.isConnected || node.closest(inactive)) return false;
     const r = node.getBoundingClientRect();
     return r.height > 0 && r.left < width && r.right > 0;
+  }
+
+  // Global search can be a separate route or a panel over a still-mounted chat.
+  const searchFields = 'input[type="search"], [role="searchbox"], input[placeholder*="검색"], ' +
+    'input[placeholder*="Search" i], input[aria-label*="검색"], input[enterkeyhint="search"]';
+  const behindSearch = 'data-crack-dock-behind-search';
+  let searchMode, searchTimer;
+
+  function findSearch() {
+    const width = document.documentElement.clientWidth;
+    for (const field of document.querySelectorAll(searchFields)) {
+      if (!inView(field, width) || field.closest('[data-message-group-id], .wrtn-markdown')) continue;
+      const r = field.getBoundingClientRect();
+      if (r.top > 150 || r.bottom <= 0 || r.width < width * .35 || r.height < 16) continue;
+      const css = getComputedStyle(field);
+      if (css.visibility === 'hidden' || css.opacity === '0') continue;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (field === document.activeElement || field.contains(hit) || hit?.contains(field)) return field;
+    }
+    return /(?:^|\/)search(?:\/|$)/i.test(location.pathname) ? true : null;
+  }
+
+  function leaveSearch() {
+    if (!searchMode) return;
+    clearTimeout(searchTimer);
+    for (const node of searchMode.nodes) node.removeAttribute(behindSearch);
+    searchMode.style.remove();
+    if (searchMode.room === roomKey()) {
+      headerRoom = searchMode.room;
+      titleOpen = searchMode.open;
+    }
+    searchMode = null;
+    structureDirty = true;
+  }
+
+  function pauseForSearch(field) {
+    if (!searchMode) {
+      const style = document.createElement('style');
+      style.textContent = '[' + behindSearch + '],[' + behindSearch + '] *{visibility:hidden!important;pointer-events:none!important}';
+      searchMode = {style, nodes: new Set(), room: headerRoom, open: titleOpen, footer: layer};
+      gapTarget = null;
+      clearTimeout(gapTimer);
+      reset();
+      document.head.append(style);
+    }
+    const {nodes} = searchMode;
+    let panel = field === true ? null : field.closest('dialog,[role="dialog"],[aria-modal="true"],[role="search"]');
+    // Some search sheets have no dialog role. Protect their results as well.
+    for (let p = field.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (p.contains(searchMode.footer) || p.querySelector('[data-message-group-id], .__chat_input_textarea')) break;
+      if (p.getBoundingClientRect().height > innerHeight * .5) panel = p;
+    }
+    function hide(node) {
+      if (!node?.isConnected || nodes.has(node) || node.querySelector(searchFields) || panel?.contains(node)) return;
+      node.setAttribute(behindSearch, '');
+      nodes.add(node);
+    }
+    if (structureDirty || searchMode.field !== field) {
+      structureDirty = false;
+      searchMode.field = field;
+      for (const node of nodes) {
+        if (!node.isConnected || node.querySelector(searchFields) || panel?.contains(node)) {
+          node.removeAttribute(behindSearch);
+          nodes.delete(node);
+        }
+      }
+      const box = locate()?.box;
+      hide(searchMode.footer);
+      hide(box?.closest('footer') || box);
+      if (box || searchMode.footer?.isConnected) {
+        const groups = document.querySelectorAll('[data-message-group-id]');
+        for (const msg of groups.length ? groups : document.querySelectorAll('.wrtn-markdown')) hide(msg);
+      }
+    }
+    // A dismissed panel may stay in the DOM and slide out using CSS only.
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(schedule, 250);
   }
 
   function locate(target) {
@@ -463,7 +540,7 @@
   window.addEventListener('pointerdown', event => {
     clearTimeout(gapTimer);
     press = gapTarget = null;
-    if (!event.isPrimary || event.button !== 0) return;
+    if (!event.isPrimary || event.button !== 0 || searchMode || findSearch()) return;
     const zone = composerTap(event);
     if (!zone) return;
     enterRoom();
@@ -510,7 +587,13 @@
     clearTimeout(frameTimer);
     frame = 0;
     if (document.hidden || suspended) return;
-    if (!mobile.matches) return reset();
+    if (!mobile.matches) {
+      leaveSearch();
+      return reset();
+    }
+    const search = findSearch();
+    if (search) return pauseForSearch(search);
+    leaveSearch();
     enterRoom();
     const resuming = performance.now() < resumeUntil;
     if (resuming) schedule();
@@ -607,7 +690,7 @@
     // an extension adds the second toolbar row after resuming.
     if (!card || records.some(r => card.contains(r.target) || r.target === card.parentElement)) structureDirty = true;
     schedule();
-  }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder', 'data-placeholder', 'contenteditable', 'inert', 'aria-hidden']});
+  }).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'placeholder', 'data-placeholder', 'contenteditable', 'inert', 'aria-hidden', 'type', 'role', 'aria-label']});
   // Client-side navigation may finish before the new editor mounts.
   window.navigation?.addEventListener('currententrychange', followKeyboard);
   window.addEventListener('popstate', followKeyboard);
@@ -618,7 +701,7 @@
   viewport?.addEventListener('scroll', followKeyboard);
   keyboard?.addEventListener('geometrychange', followKeyboard);
   function onInputTouch(event) {
-    if (!event.target.closest?.(fields)) return;
+    if (!event.target.closest?.(fields + ', ' + searchFields)) return;
     structureDirty = true;
     followKeyboard();
   }
