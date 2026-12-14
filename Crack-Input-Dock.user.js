@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.8
+// @version      1.4.9
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -482,15 +482,14 @@
 
     // A clickable wrapper around the editor is still part of the input.
     const action = el.closest(actions);
-    if (action && box.contains(action) && !action.contains(field)) return false;
-    if (field.contains(el)) return 'input';
+    if (action && box.contains(action) && !action.contains(field) && !action.querySelector(controls)) return false;
 
     const input = field.getBoundingClientRect();
     // Use the whole lower row, including padding. The small dots and the
     // larger model picker need not intersect the same horizontal scan line.
     let left = false, right = false, rowTop = rect.bottom;
     for (const node of box.querySelectorAll(actions + ', .cursor-pointer')) {
-      if (node.contains(field) || field.contains(node)) continue;
+      if (node.contains(field) || field.contains(node) || node.querySelector(controls)) continue;
       // A nested image can have a larger layout box than its clipped button.
       if (node.matches('svg,img') && node.closest(controls)) continue;
       const b = node.getBoundingClientRect();
@@ -504,15 +503,17 @@
         if (y <= b.bottom) return false; // status/extension strip above the editor
         continue;
       }
-      if (b.bottom <= input.bottom || b.width >= rect.width * .55) continue;
+      if (b.width >= rect.width * .55) continue;
       // Include the toolbar's own padding, but not the editor wrapper.
       let row = node;
       while (row.parentElement !== box && !row.parentElement.contains(field)) row = row.parentElement;
-      rowTop = Math.min(rowTop, b.top, row.getBoundingClientRect().top);
+      const top = row.getBoundingClientRect().top;
+      rowTop = Math.min(rowTop, b.top, top > input.top ? top : b.top);
       if (b.right <= x) left = true;
       if (b.left >= x) right = true;
     }
-    if (y <= input.bottom || y < rowTop) return 'input';
+    // The editor's hit box can extend behind the toolbar when the IME is closed.
+    if (y < rowTop || rowTop === rect.bottom) return 'input';
     return left && right ? 'gap' : false;
   }
 
@@ -525,17 +526,20 @@
     event.stopImmediatePropagation();
   }
   function guardGap(event) {
-    if (!gapTarget || event.target !== gapTarget) return;
-    if (event.type === 'click' && !event.detail) return;
+    if (!gapTarget) return;
+    if (event.type === 'click' && !event.detail && !event.pointerType) return;
+    // The synthesized click may land on a wrapper after the title moves.
+    const point = event.changedTouches?.[0] || event;
+    if (event.target !== gapTarget.node &&
+        !(Math.hypot(point.clientX - gapTarget.x, point.clientY - gapTarget.y) <= 16)) return;
     consumeGap(event);
     if (event.type === 'click') gapTarget = null;
   }
   window.addEventListener('mousedown', guardGap, true);
+  window.addEventListener('mouseup', guardGap, true);
   window.addEventListener('click', guardGap, true);
   window.addEventListener('touchend', guardGap, {capture: true, passive: false});
-  window.addEventListener('touchstart', event => {
-    if (gapTarget && event.target === gapTarget) event.stopImmediatePropagation();
-  }, {capture: true, passive: true});
+  window.addEventListener('touchstart', guardGap, {capture: true, passive: false});
 
   window.addEventListener('pointerdown', event => {
     clearTimeout(gapTimer);
@@ -549,7 +553,7 @@
       schedule();
     }
     if (zone === 'gap') {
-      gapTarget = event.target;
+      gapTarget = {node: event.target, x: event.clientX, y: event.clientY};
       consumeGap(event);
     }
     press = {id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp,
@@ -568,20 +572,17 @@
     if (!press || press.id !== event.pointerId) return;
     const tap = !moved(event) && event.timeStamp - press.time < 450 && headerRoom === roomKey();
     press = null;
-    if (!tap) {
-      gapTarget = null;
-      return;
-    }
     if (gapTarget) {
-      event.stopImmediatePropagation();
+      consumeGap(event);
       // Some browsers skip click entirely after a canceled touchend.
       gapTimer = setTimeout(() => { gapTarget = null; }, 600);
     }
+    if (!tap) return;
     if (card?.isConnected) syncHeaders(document.documentElement.clientWidth, true);
     titleOpen = !titleOpen;
     applyTitleState();
     if (!title?.isConnected) schedule();
-  }, {capture: true, passive: true});
+  }, {capture: true, passive: false});
 
   function update() {
     clearTimeout(frameTimer);
