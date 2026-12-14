@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         크랙 모바일 채팅 입력창 하단 밀착
 // @namespace    crack-input-dock
-// @version      1.4.9
+// @version      1.5.0
 // @description  입력창을 하단에 붙이고, 메시지 입력칸이나 버튼 사이 여백을 탭하면 채팅방 제목 줄을 펼치거나 접습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-end
@@ -82,8 +82,10 @@
 
   // A previous room can remain mounted behind the new one.
   const inactive = '[hidden], [inert], [aria-hidden="true"]';
-  function inView(node, width) {
-    if (!node?.isConnected || node.closest(inactive)) return false;
+  // Ignore the site's scroll hint on pinned rows, but still exclude inactive rooms.
+  const inactiveBar = '[hidden], [inert], [aria-hidden="true"]:not([data-crack-dock-bar])';
+  function inView(node, width, skip = inactive) {
+    if (!node?.isConnected || node.closest(skip)) return false;
     const r = node.getBoundingClientRect();
     return r.height > 0 && r.left < width && r.right > 0;
   }
@@ -250,7 +252,10 @@
   let titleOffset = 0;
   let frameTimer, slideTimer;
 
+  const barFrames = new Map();
   function detachBars() {
+    for (const node of barFrames.keys()) node.removeAttribute(barMark);
+    barFrames.clear();
     clearTimeout(slideTimer);
     title?.style.removeProperty('--crack-dock-title-offset');
     titleOffset = 0;
@@ -353,7 +358,41 @@
     const top = pos === 'relative' ? 0 : pos === 'absolute' && nested ? node.offsetTop : Math.round(r.top + revealOffset);
     return '[' + barMark + '^="' + name + '"]{position:' + pos + '!important;top:' + top +
       'px!important;bottom:auto!important;display:' + css.display + '!important;transform:none!important;' +
-      'translate:none!important;margin-top:0!important;opacity:1!important;visibility:visible!important}';
+      'translate:none!important;margin-top:0!important;opacity:1!important;visibility:visible!important;' +
+      'animation:none!important;transition:none!important}';
+  }
+
+  // The site can slide a row's parent or its full-width inner bar independently.
+  // Only lock the header chain, never the conversation's scroll container.
+  function lockFrames(row, width) {
+    let rules = '';
+    function lock(node, inner) {
+      if (barFrames.has(node)) return;
+      const name = 'frame-' + barFrames.size;
+      barFrames.set(node, name);
+      rules += anchorRule(node, name, true, 0) +
+        '[' + barMark + '="' + name + '"]{max-height:none!important;overflow:visible!important;' +
+        (inner ? 'visibility:inherit!important;min-height:' + getComputedStyle(node).height + '!important;' : '') + '}';
+    }
+    for (let p = row.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (p === shell) continue;
+      const r = p.getBoundingClientRect();
+      if (r.height > 200 || r.width < width * .8 || p.contains(card) ||
+          p.querySelector('[data-message-group-id], .wrtn-markdown, [role="log"]')) break;
+      lock(p, false);
+    }
+    const h = row.getBoundingClientRect().height;
+    for (let p = row; p;) {
+      const child = [...p.children].find(el => {
+        if (el.matches(actions) || !el.querySelector(icons)) return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= width * .8 && r.height >= h * .65 && r.height <= h + 8;
+      });
+      if (!child) break;
+      lock(child, true);
+      p = child;
+    }
+    return rules;
   }
 
   function alignTitle() {
@@ -374,9 +413,12 @@
   }
 
   function currentBars(width, verify) {
-    if (headerWidth !== width || !sheet?.isConnected || !inView(logo, width) || !inView(title, width) ||
+    if (headerWidth !== width || !sheet?.isConnected || !inView(logo, width, inactiveBar) || !inView(title, width, inactiveBar) ||
         !logo.hasAttribute(barMark) || !title.hasAttribute(barMark) ||
         (shell && (!shell.contains(logo) || !shell.contains(title) || !shell.hasAttribute(barMark)))) return false;
+    for (const [node, name] of barFrames) {
+      if (!node.isConnected || node.getAttribute(barMark) !== name) return false;
+    }
     const a = logo.getBoundingClientRect(), b = title.getBoundingClientRect();
     // A closed title may slide one row above its anchor, even during a reversal.
     if (a.bottom <= 0 || a.top > 32 || a.width < width * .8 || b.width < width * .8 ||
@@ -405,6 +447,7 @@
     const motion = '220ms cubic-bezier(.2,.7,.2,1)';
     const revealOffset = Math.max(0, -logoRect.top);
     let css = anchorRule(logo, 'logo', !!shell, revealOffset) + anchorRule(title, 'title', !!shell, revealOffset);
+    css += lockFrames(logo, width) + lockFrames(title, width);
     css += '[' + barMark + '="logo"]{box-sizing:border-box!important;min-height:' +
       logoRect.height + 'px!important;flex-shrink:0!important}';
     const inFlow = !['absolute', 'fixed'].includes(getComputedStyle(title).position);
@@ -431,6 +474,7 @@
     sheet = document.createElement('style');
     sheet.textContent = css;
     document.head.append(sheet);
+    for (const [node, name] of barFrames) node.setAttribute(barMark, name);
     logo.setAttribute(barMark, 'logo');
     applyTitleState();
   }
@@ -697,7 +741,7 @@
   window.addEventListener('popstate', followKeyboard);
   document.addEventListener('animationend', schedule, true);
   window.addEventListener('resize', followKeyboard);
-  window.addEventListener('scroll', schedule, {passive: true});
+  window.addEventListener('scroll', schedule, {capture: true, passive: true});
   viewport?.addEventListener('resize', followKeyboard);
   viewport?.addEventListener('scroll', followKeyboard);
   keyboard?.addEventListener('geometrychange', followKeyboard);
